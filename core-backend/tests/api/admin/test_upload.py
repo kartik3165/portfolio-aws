@@ -1,5 +1,5 @@
-from unittest.mock import patch
 from io import BytesIO
+from unittest.mock import patch
 
 
 def test_generate_presigned_url_success(auth_client):

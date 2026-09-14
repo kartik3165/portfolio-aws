@@ -1,10 +1,9 @@
-import pytest
 from unittest.mock import AsyncMock
+
+import pytest
 from fastapi import HTTPException
-from fastapi.testclient import TestClient
 
 from app.core import security
-from app.main import app
 
 
 def test_create_tokens_have_expected_type():
@@ -31,9 +30,10 @@ def test_verify_token_invalid():
 
 
 def test_verify_token_rejects_wrong_audience():
-    import jwt as pyjwt
     import datetime
-    now = datetime.datetime.now(datetime.timezone.utc)
+
+    import jwt as pyjwt
+    now = datetime.datetime.now(datetime.UTC)
     tok = pyjwt.encode(
         {
             "sub": "a@x",
@@ -52,9 +52,10 @@ def test_verify_token_rejects_wrong_audience():
 
 
 def test_verify_token_rejects_wrong_issuer():
-    import jwt as pyjwt
     import datetime
-    now = datetime.datetime.now(datetime.timezone.utc)
+
+    import jwt as pyjwt
+    now = datetime.datetime.now(datetime.UTC)
     tok = pyjwt.encode(
         {
             "sub": "a@x",

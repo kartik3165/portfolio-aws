@@ -6,24 +6,21 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     AWS_REGION: str = "ap-south-1"
 
-    # Optional: point at dynamodb-local (Docker) instead of real AWS
-    DYNAMODB_ENDPOINT: str = ""
+    # Database
+    DATABASE_URL: str = "sqlite+aiosqlite:///./portfolio.db"
 
-    # DynamoDB Tables
-    BLOG_TABLE: str = "BlogsTable"
-    COMMENTS_TABLE: str = "BlogCommentsTable"
-    SKILL_TABLE: str = "SkillsTable"
-    PROJECTS_TABLE: str = "ProjectsTable"
-    PROFILE_TABLE: str = "ProfileTable"
-    RATE_LIMIT_TABLE: str = ""
+    # Cloudflare D1 (production)
+    CLOUDFLARE_ACCOUNT_ID: str = ""
+    CLOUDFLARE_DATABASE_ID: str = ""
+    CLOUDFLARE_D1_TOKEN: str = ""
 
     # Security
     JWT_SECRET: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_ISSUER: str = "portfolio-api"
     JWT_AUDIENCE: str = "portfolio-admin"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15 # 15 minutes
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 7 # 7 days
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     AUTH_COOKIE_SECURE: bool = True
     AUTH_COOKIE_SAMESITE: str = "strict"
 
@@ -37,9 +34,9 @@ class Settings(BaseSettings):
     BOOTSTRAP_SECRET: str = ""
 
     # Global URL bases — change once here (or via SSM)
-    SITE_URL: str = "https://example.com"  # base link for site (share URLs, CORS)
-    ALLOWED_ORIGINS: str = ""  # comma-separated extra origins (appended to derived SITE_URL variants)
-    R2_PUBLIC_BASE_URL: str = ""  # img/CDN base; also IMG_BASE_URL (VITE_IMG_BASE_URL on frontend)
+    SITE_URL: str = "https://example.com"
+    ALLOWED_ORIGINS: str = ""
+    R2_PUBLIC_BASE_URL: str = ""
     R2_ACCOUNT_ID: str = ""
     R2_ACCESS_KEY_ID: str = ""
     R2_SECRET_ACCESS_KEY: str = ""
@@ -57,6 +54,9 @@ class Settings(BaseSettings):
     R2_SECRET_ACCESS_KEY_PARAM: str = ""
     R2_BUCKET_NAME_PARAM: str = ""
     R2_PUBLIC_BASE_URL_PARAM: str = ""
+    CLOUDFLARE_ACCOUNT_ID_PARAM: str = ""
+    CLOUDFLARE_DATABASE_ID_PARAM: str = ""
+    CLOUDFLARE_D1_TOKEN_PARAM: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -77,6 +77,9 @@ _SECRET_TO_PARAM = [
     ("R2_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY_PARAM"),
     ("R2_BUCKET_NAME", "R2_BUCKET_NAME_PARAM"),
     ("R2_PUBLIC_BASE_URL", "R2_PUBLIC_BASE_URL_PARAM"),
+    ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID_PARAM"),
+    ("CLOUDFLARE_DATABASE_ID", "CLOUDFLARE_DATABASE_ID_PARAM"),
+    ("CLOUDFLARE_D1_TOKEN", "CLOUDFLARE_D1_TOKEN_PARAM"),
 ]
 
 

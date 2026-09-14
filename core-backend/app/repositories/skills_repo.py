@@ -1,62 +1,77 @@
+import json
 from datetime import datetime
 
-from botocore.exceptions import ClientError
+from sqlalchemy import insert, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.dynamo import skills_table
+from app.db.models import Skill
+
 
 class SkillsRepo:
-    def __init__(self):
-        self.table = skills_table()
+    def __init__(self, session: AsyncSession):
+        self.session = session
 
     async def get_skills(self):
-        try:
-            res = self.table.get_item(
-                Key={
-                    "SKILLS": "SKILLS",
-                    "METADATA": "METADATA"
-                }
-            )
-        except ClientError as exc:
-            error_code = exc.response.get("Error", {}).get("Code")
-            if error_code == "ResourceNotFoundException":
-                return {"skills": []}
-            raise
-        item = res.get("Item")
-        return {"skills": item.get("skills", [])} if item else {"skills": []}
+        stmt = select(Skill).where(Skill.id == 1)
+        result = await self.session.execute(stmt)
+        skill = result.scalar_one_or_none()
+        
+        if skill and skill.data:
+            return {"skills": json.loads(skill.data)}
+        return {"skills": []}
 
     async def add_skill(self, skill: str, email: str):
-        self.table.update_item(
-            Key={
-                "SKILLS": "SKILLS",
-                "METADATA": "METADATA"
-            },
-            UpdateExpression=(
-                "SET skills = list_append(if_not_exists(skills, :empty), :new), "
-                "updated_by = :email, updated_at = :now"
-            ),
-            ExpressionAttributeValues={
-                ":empty": [],
-                ":new": [skill],
-                ":email": email,
-                ":now": datetime.now().isoformat(),
-            },
+        current = await self.get_skills()
+        skills = current.get("skills", [])
+        if skill not in skills:
+            skills.append(skill)
+        
+        now = datetime.now().isoformat()
+        # Try to update first
+        stmt = update(Skill).where(Skill.id == 1).values(
+            data=json.dumps(skills),
+            updated_by=email,
+            updated_at=now,
         )
-        return await self.get_skills()
+        result = await self.session.execute(stmt)
+        
+        if result.rowcount == 0:
+            # Insert if not exists
+            stmt = insert(Skill).values(
+                id=1,
+                data=json.dumps(skills),
+                updated_by=email,
+                updated_at=now,
+            )
+            await self.session.execute(stmt)
+        
+        await self.session.flush()
+        
+        return {"skills": skills}
 
     async def remove_skill(self, skill: str, email: str):
-        current = (await self.get_skills())["skills"]
-        updated = [s for s in current if s != skill] # type: ignore
-
-        self.table.update_item(
-            Key={
-                "SKILLS": "SKILLS",
-                "METADATA": "METADATA"
-            },
-            UpdateExpression="SET skills = :skills, updated_by = :email, updated_at = :now",
-            ExpressionAttributeValues={
-                ":skills": updated,
-                ":email": email,
-                ":now": datetime.now().isoformat(),
-            },
+        current = await self.get_skills()
+        skills = current.get("skills", [])
+        updated = [s for s in skills if s != skill]
+        
+        now = datetime.now().isoformat()
+        stmt = update(Skill).where(Skill.id == 1).values(
+            data=json.dumps(updated),
+            updated_by=email,
+            updated_at=now,
         )
+        result = await self.session.execute(stmt)
+        
+        if result.rowcount == 0:
+            # Insert if not exists (shouldn't happen, but safe)
+            stmt = insert(Skill).values(
+                id=1,
+                data=json.dumps(updated),
+                updated_by=email,
+                updated_at=now,
+            )
+            await self.session.execute(stmt)
+        
+        await self.session.flush()
+        
         return {"skills": updated}

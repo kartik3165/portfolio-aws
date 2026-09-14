@@ -2,7 +2,7 @@ import asyncio
 
 from starlette.types import Receive, Scope, Send
 
-from app.main import SecurityHeadersMiddleware, SECURITY_HEADERS
+from app.main import SECURITY_HEADERS, SecurityHeadersMiddleware
 
 
 def test_security_headers_applied(client):

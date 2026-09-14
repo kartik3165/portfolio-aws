@@ -1,7 +1,5 @@
 import asyncio
-
-from unittest.mock import MagicMock, patch
-import pytest
+from unittest.mock import patch
 
 from botocore.exceptions import ClientError
 
@@ -25,8 +23,9 @@ class TestCommentRepo:
             assert items == [{"id": "c1"}]
 
     def test_create_comment(self):
-        from app.repositories.comment_repo import CommentRepo
         from uuid import UUID
+
+        from app.repositories.comment_repo import CommentRepo
         mock_uuid = UUID("cafe0000-0000-0000-0000-000000000000")
         with patch("app.repositories.comment_repo.comments_table") as tbl_factory, \
              patch("app.repositories.comment_repo.uuid7", return_value=mock_uuid):

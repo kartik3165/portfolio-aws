@@ -1,4 +1,3 @@
-from unittest.mock import patch
 
 
 def test_update_bio_success(auth_client, mock_dynamo_table):

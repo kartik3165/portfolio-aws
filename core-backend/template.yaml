@@ -3,24 +3,6 @@ Transform: AWS::Serverless-2016-10-31
 Description: Backend for Portfolio Application (HTTP API)
 
 Parameters:
-  BlogsTable:
-    Type: String
-    Default: BlogsTable
-  CommentsTable:
-    Type: String
-    Default: BlogCommentsTable
-  SkillsTable:
-    Type: String
-    Default: SkillsTable
-  ProjectsTable:
-    Type: String
-    Default: ProjectsTable
-  ProfileTable:
-    Type: String
-    Default: ProfileTable
-  RateLimitsTable:
-    Type: String
-    Default: RateLimitsTable
   SiteUrl:
     Type: String
     Default: https://example.com
@@ -43,12 +25,6 @@ Globals:
       SystemLogLevel: INFO
     Environment:
       Variables:
-        BLOG_TABLE: !Ref BlogsTable
-        COMMENTS_TABLE: !Ref CommentsTable
-        SKILL_TABLE: !Ref SkillsTable
-        PROJECTS_TABLE: !Ref ProjectsTable
-        PROFILE_TABLE: !Ref ProfileTable
-        RATE_LIMIT_TABLE: !Ref RateLimitsTable
         SITE_URL: !Ref SiteUrl
         R2_PUBLIC_BASE_URL: !Ref ImgBaseUrl
         JWT_SECRET_PARAM: /portfolio/JWT_SECRET
@@ -65,6 +41,9 @@ Globals:
         R2_SECRET_ACCESS_KEY_PARAM: /portfolio/R2_SECRET_ACCESS_KEY
         R2_BUCKET_NAME_PARAM: /portfolio/R2_BUCKET_NAME
         R2_PUBLIC_BASE_URL_PARAM: /portfolio/R2_PUBLIC_BASE_URL
+        CLOUDFLARE_ACCOUNT_ID_PARAM: /portfolio/CLOUDFLARE_ACCOUNT_ID
+        CLOUDFLARE_DATABASE_ID_PARAM: /portfolio/CLOUDFLARE_DATABASE_ID
+        CLOUDFLARE_D1_TOKEN_PARAM: /portfolio/CLOUDFLARE_D1_TOKEN
 
 Resources:
   ServerlessHttpApi:
@@ -103,25 +82,6 @@ Resources:
           ThrottlingBurstLimit: 20
           ThrottlingRateLimit: 50
 
-  RateLimitsDynamoTable:
-    Type: AWS::DynamoDB::Table
-    Properties:
-      TableName: !Ref RateLimitsTable
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-        - AttributeName: PK
-          AttributeType: S
-        - AttributeName: SK
-          AttributeType: S
-      KeySchema:
-        - AttributeName: PK
-          KeyType: HASH
-        - AttributeName: SK
-          KeyType: RANGE
-      TimeToLiveSpecification:
-        Enabled: true
-        AttributeName: expires_at
-
   BackendFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -135,18 +95,6 @@ Resources:
             Path: /{proxy+}
             Method: ANY
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref BlogsTable
-        - DynamoDBCrudPolicy:
-            TableName: !Ref CommentsTable
-        - DynamoDBCrudPolicy:
-            TableName: !Ref SkillsTable
-        - DynamoDBCrudPolicy:
-            TableName: !Ref ProjectsTable
-        - DynamoDBCrudPolicy:
-            TableName: !Ref ProfileTable
-        - DynamoDBCrudPolicy:
-            TableName: !Ref RateLimitsTable
         - Statement:
             - Sid: SsmReadPortfolioParameters
               Effect: Allow

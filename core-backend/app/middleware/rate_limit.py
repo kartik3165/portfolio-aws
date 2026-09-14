@@ -6,7 +6,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.repositories.rate_limit_repo import RateLimitStore
 
 # (path_prefix, limit, window_seconds) — most specific prefix must come first.
-# Only these sensitive POST routes are rate limited per IP, so DynamoDB writes
+# Only these sensitive POST routes are rate limited per IP, so DB writes
 # happen only for them (login brute-force and comment spam), never for reads.
 _RULES = [
     ("/admin/login/totp", 10, 60),
@@ -53,7 +53,7 @@ class RateLimitMiddleware:
 
         prefix, limit, window = rule
         try:
-            count = self.store.increment(_client_ip(scope), prefix, window)
+            count = await self.store.increment(_client_ip(scope), prefix, window)
         except Exception as exc:  # noqa: BLE001 - fail open so limiting never takes the API down
             print(f"Rate limit check failed: {exc}")
             await self.app(scope, receive, send)

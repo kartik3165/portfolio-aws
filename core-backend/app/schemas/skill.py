@@ -1,9 +1,9 @@
+
 from pydantic import BaseModel
-from typing import List
 
 
 class SkillsResponse(BaseModel):
-    skills: List[str]
+    skills: list[str]
 
 class SkillAdd(BaseModel):
     skill: str

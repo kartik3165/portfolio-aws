@@ -1,142 +1,156 @@
+import json
 from datetime import datetime
-import os
+
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from uuid6 import uuid7
-from typing import Optional
-from boto3.dynamodb.conditions import Key, Attr
-from botocore.exceptions import ClientError
-from app.db.dynamo import projects_table
-from app.db.keys import pk_projects, sk_project
+
+from app.db.models import Project
 
 
 class ProjectRepo:
-    def __init__(self):
-        self.table = projects_table()
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    @staticmethod
+    def _to_summary(p) -> dict:
+        tags = json.loads(p.tags) if p.tags else []
+        tech = [{"name": t, "purpose": ""} for t in tags] if tags and isinstance(tags[0], str) else tags
+        return {
+            "id": p.id,
+            "slug": p.slug,
+            "name": p.title,
+            "shortDesc": p.excerpt or "",
+            "coverImage": p.image or "",
+            "color": "",
+            "tech": tech,
+            "is_draft": bool(p.is_draft),
+        }
+
+    @staticmethod
+    def _to_detail(p) -> dict:
+        tags = json.loads(p.tags) if p.tags else []
+        tech = [{"name": t, "purpose": ""} for t in tags] if tags and isinstance(tags[0], str) else tags
+        return {
+            "id": p.id,
+            "slug": p.slug,
+            "name": p.title,
+            "subtitle": "",
+            "shortDesc": p.excerpt or "",
+            "fullDesc": p.content or "",
+            "stats": [],
+            "problem": "",
+            "solution": "",
+            "outcome": "",
+            "architectureMermaid": None,
+            "challenges": [],
+            "learnings": [],
+            "future": [],
+            "tech": tech,
+            "coverImage": p.image or "",
+            "color": "",
+            "github": "",
+            "live": "",
+            "document": "",
+            "features": [],
+            "screenshots": json.loads(p.gallery) if p.gallery else [],
+            "is_draft": bool(p.is_draft),
+            "created_at": p.created_at,
+            "updated_at": p.updated_at,
+        }
 
     async def list_projects(self, include_drafts: bool = False, email: str = None):
-        try:
-            response = self.table.query(
-                KeyConditionExpression=Key("PK").eq(pk_projects())
-            )
-            items = response.get('Items', [])
-            
-            if not include_drafts:
-                items = [item for item in items if not item.get("is_draft", False)]
-                
-            return items
-        except ClientError as e:
-            print(f"Error listing projects: {e}")
-            return []
+        stmt = select(Project)
+        if not include_drafts:
+            stmt = stmt.where(Project.is_draft == 0)
+        stmt = stmt.order_by(Project.created_at.desc())
+        result = await self.session.execute(stmt)
+        projects = result.scalars().all()
+
+        return [self._to_summary(p) for p in projects]
 
     async def get_project(self, id_or_slug: str, email: str = None, published_only: bool = False):
-        try:
-            response = self.table.get_item(
-                Key={
-                    "PK": pk_projects(),
-                    "SK": sk_project(id_or_slug)
-                }
-            )
-            item = response.get('Item')
-            if item:
-                if published_only and item.get("is_draft", False):
-                    return None
-                return item
+        stmt = select(Project).where(or_(Project.id == id_or_slug, Project.slug == id_or_slug))
+        if published_only:
+            stmt = stmt.where(Project.is_draft == 0)
+        result = await self.session.execute(stmt)
+        project = result.scalar_one_or_none()
 
-            response = self.table.query(
-                KeyConditionExpression=Key("PK").eq(pk_projects()),
-                FilterExpression=Attr("slug").eq(id_or_slug)
-            )
-            items = response.get('Items', [])
-            if not items:
-                return None
-            item = items[0]
-            if published_only and item.get("is_draft", False):
-                return None
-            return item
-            
-        except ClientError as e:
-            print(f"Error getting project {id_or_slug}: {e}")
-            return None
+        if project:
+            return self._to_detail(project)
+        return None
+
+    @staticmethod
+    def _schema_to_db(data: dict) -> dict:
+        """Map schema fields (name, shortDesc, etc.) to DB columns (title, excerpt, etc.)."""
+        result = {}
+        mapping = {
+            "name": "title",
+            "shortDesc": "excerpt",
+            "fullDesc": "content",
+            "coverImage": "image",
+        }
+        for src, dst in mapping.items():
+            if src in data and data[src] is not None:
+                result[dst] = data[src]
+        if "slug" in data:
+            result["slug"] = data["slug"]
+        if "is_draft" in data:
+            result["is_draft"] = data["is_draft"]
+        if "screenshots" in data:
+            result["gallery"] = data["screenshots"]
+        if "tech" in data:
+            result["tags"] = data["tech"]
+        return {k: v for k, v in result.items() if v is not None}
 
     async def create_project(self, project_data: dict, email: str):
         now = datetime.now().isoformat()
-        project_id = uuid7()
-        
-        item = {
-            "PK": pk_projects(),
-            "SK": sk_project(str(project_id)),
-            "id": str(project_id),
-            **project_data,
-            "created_at": now,
-            "updated_at": now
-        }
+        project_id = str(uuid7())
+        db_data = self._schema_to_db(project_data)
 
-        try:
-            self.table.put_item(
-                Item=item,
-                ConditionExpression="attribute_not_exists(PK) AND attribute_not_exists(SK)"
-            )
-            return item
-        except ClientError as e:
-            print(f"Error creating project: {e}")
-            raise e
+        new_project = Project(
+            id=project_id,
+            slug=db_data.get("slug", ""),
+            title=db_data.get("title", ""),
+            excerpt=db_data.get("excerpt"),
+            content=db_data.get("content"),
+            image=db_data.get("image"),
+            gallery=json.dumps(db_data.get("gallery", [])),
+            tags=json.dumps(db_data.get("tags", [])),
+            is_draft=1 if db_data.get("is_draft", False) else 0,
+            created_at=now,
+            updated_at=now,
+        )
+
+        self.session.add(new_project)
+        await self.session.flush()
+
+        return self._to_detail(new_project)
 
     async def update_project(self, project_id: str, updates: dict, email: str):
         now = datetime.now().isoformat()
-        
-        update_expr_parts = []
-        expr_attr_names = {}
-        expr_attr_values = {}
+        db_updates = self._schema_to_db(updates)
 
-        # Filter out None values
-        valid_updates = {k: v for k, v in updates.items() if v is not None}
-        
-        if not valid_updates:
-            return await self.get_project(project_id, email)
+        stmt = update(Project).where(Project.id == project_id).values(
+            **{k: v for k, v in db_updates.items() if k in (
+                "slug", "title", "excerpt", "content", "image", "is_draft",
+            )},
+            updated_at=now,
+        )
+        if "gallery" in db_updates:
+            stmt = stmt.values(gallery=json.dumps(db_updates["gallery"]))
+        if "tags" in db_updates:
+            stmt = stmt.values(tags=json.dumps(db_updates["tags"]))
 
-        for key, value in valid_updates.items():
-            attr_name = f"#{key}"
-            attr_value = f":{key}"
-            update_expr_parts.append(f"{attr_name} = {attr_value}")
-            expr_attr_names[attr_name] = key
-            expr_attr_values[attr_value] = value
+        result = await self.session.execute(stmt)
 
-        update_expr_parts.append("#updated_at = :updated_at")
-        expr_attr_names["#updated_at"] = "updated_at"
-        expr_attr_values[":updated_at"] = now
-        real_id = project_id
-        current_project = await self.get_project(project_id, email)
-        if current_project and current_project.get('id'):
-            real_id = current_project.get('id')
-        elif not current_project:
-             return None
+        if result.rowcount == 0:
+            return None
 
-        try:
-            response = self.table.update_item(
-                Key={
-                    "PK": pk_projects(),
-                    "SK": sk_project(real_id)
-                },
-                UpdateExpression="SET " + ", ".join(update_expr_parts),
-                ExpressionAttributeNames=expr_attr_names,
-                ExpressionAttributeValues=expr_attr_values,
-                ReturnValues="ALL_NEW",
-                ConditionExpression="attribute_exists(PK) AND attribute_exists(SK)"
-            )
-            return response.get("Attributes")
-        except ClientError as e:
-            print(f"Error updating project {project_id}: {e}")
-            raise e
+        await self.session.flush()
+        return await self.get_project(project_id, email)
 
     async def delete_project(self, project_id: str, email: str):
-        try:
-            self.table.delete_item(
-                Key={
-                    "PK": pk_projects(),
-                    "SK": sk_project(project_id)
-                },
-                ConditionExpression="attribute_exists(PK) AND attribute_exists(SK)"
-            )
-            return True
-        except ClientError as e:
-            print(f"Error deleting project {project_id}: {e}")
-            raise e
+        stmt = delete(Project).where(Project.id == project_id)
+        result = await self.session.execute(stmt)
+        return result.rowcount > 0

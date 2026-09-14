@@ -1,41 +1,68 @@
-import os
 import time
 
-from app.db.dynamo import get_dynamodb
+from sqlalchemy import delete, select, text
+
+from app.db.models import RateLimit
 
 
 class RateLimitStore:
-    """Per-IP request counters backed by DynamoDB using fixed time windows.
+    """Per-IP request counters backed by SQLite/D1 using fixed time windows.
 
     Each (IP, rule, window) combination maps to one item whose sort key encodes
     the current window, so an expired window never blocks a fresh one. Items are
-    auto-expired by DynamoDB TTL via the ``expires_at`` attribute.
+    purged periodically via cron (no native TTL in SQLite/D1).
     """
 
-    def __init__(self, table_name: str | None = None) -> None:
-        self.table_name = table_name or os.getenv("RATE_LIMIT_TABLE") or ""
+    def __init__(self, session_factory=None) -> None:
+        self._session_factory = session_factory
+        self._enabled = True  # Always enabled if DB is available
 
     @property
     def enabled(self) -> bool:
-        return bool(self.table_name)
+        return self._enabled
 
-    def _table(self):
-        return get_dynamodb().Table(self.table_name)
+    async def _get_session(self):
+        if self._session_factory:
+            return self._session_factory()
+        # Fallback - should not happen in normal operation
+        from app.db.database import get_session_factory
+        return get_session_factory()()
 
-    def increment(self, ip: str, rule_id: str, window_seconds: int) -> int:
+    async def increment(self, ip: str, rule_id: str, window_seconds: int) -> int:
         """Atomically increment the counter for the current window.
 
         Returns the new count. Creates the item on first hit in the window.
         """
         now = int(time.time())
         window_start = now // window_seconds * window_seconds
-        resp = self._table().update_item(
-            Key={"PK": f"RATE#{ip}", "SK": f"{rule_id}#{window_start}"},
-            UpdateExpression="ADD requests :one SET expires_at = :expires",
-            ExpressionAttributeValues={
-                ":one": 1,
-                ":expires": window_start + window_seconds,
-            },
-            ReturnValues="ALL_NEW",
-        )
-        return int(resp["Attributes"]["requests"])
+        pk = f"RATE#{ip}"
+        sk = f"{rule_id}#{window_start}"
+        expires_at = window_start + window_seconds
+
+        async with await self._get_session() as session:
+            stmt = text("""
+                INSERT INTO rate_limits (pk, sk, requests, expires_at)
+                VALUES (:pk, :sk, 1, :expires_at)
+                ON CONFLICT(pk, sk) DO UPDATE SET
+                    requests = requests + 1,
+                    expires_at = :expires_at
+            """)
+            await session.execute(stmt, {"pk": pk, "sk": sk, "expires_at": expires_at})
+
+            # Get the updated count
+            result = await session.execute(
+                select(RateLimit.requests).where(RateLimit.pk == pk, RateLimit.sk == sk)
+            )
+            count = result.scalar_one()
+
+            await session.commit()
+            return int(count)
+
+    async def cleanup_expired(self) -> int:
+        """Remove expired rate limit entries. Call from cron job."""
+        now = int(time.time())
+        async with await self._get_session() as session:
+            stmt = delete(RateLimit).where(RateLimit.expires_at < now)
+            result = await session.execute(stmt)
+            await session.commit()
+            return result.rowcount

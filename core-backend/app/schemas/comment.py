@@ -1,5 +1,7 @@
 from uuid import UUID
+
 from pydantic import BaseModel, Field
+
 
 class Comment(BaseModel):
     id: UUID

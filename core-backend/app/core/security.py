@@ -1,8 +1,8 @@
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
-from datetime import datetime, timedelta, timezone
 
-from fastapi import HTTPException, Request, status
 import jwt as pyjwt
+from fastapi import HTTPException, Request, status
 
 from app.core.config import settings
 
@@ -32,7 +32,7 @@ def _encode(data: dict) -> str:
 
 
 def _base_claims(token_type: str, ttl: timedelta) -> dict:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return {
         "iat": now,
         "exp": now + ttl,

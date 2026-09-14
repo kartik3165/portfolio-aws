@@ -1,11 +1,12 @@
-import pytest
 from unittest.mock import patch
-from fastapi.testclient import TestClient
-from botocore.exceptions import ClientError
 
-from app.main import app
-from app.core.config import settings
+import pytest
+from botocore.exceptions import ClientError
+from fastapi.testclient import TestClient
 from pyotp import TOTP
+
+from app.core.config import settings
+from app.main import app
 
 
 class FakeTable:

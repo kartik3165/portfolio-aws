@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -16,10 +18,19 @@ from app.api.public.profile import router as public_profile
 from app.api.public.projects import router as public_projects
 from app.api.public.skills import router as public_skills
 from app.core.config import settings
+from app.db.database import close_db, get_session_factory, init_db
 from app.middleware.rate_limit import RateLimitMiddleware
 from app.repositories.rate_limit_repo import RateLimitStore
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await init_db()
+    yield
+    await close_db()
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 SECURITY_HEADERS = {
@@ -57,9 +68,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 
 def _allowed_origins() -> list[str]:
-    # Global vars: SITE_URL is base link, R2_PUBLIC_BASE_URL is img base (not used for CORS)
     site = (settings.SITE_URL or "https://example.com").rstrip("/")
-    # Derive variants from SITE_URL — admin subdomain, www, pages.dev host
     host = site.replace("https://", "").replace("http://", "")
     origins = {
         "http://localhost:5173",
@@ -71,9 +80,7 @@ def _allowed_origins() -> list[str]:
         "https://example.pages.dev",
         "https://portfolio-frontend-admin.pages.dev",
     }
-    # Allow extra origins via comma-separated env (e.g. custom Cloudflare Pages URL)
     extra = getattr(settings, "ALLOWED_ORIGINS", "") if hasattr(settings, "ALLOWED_ORIGINS") else ""
-    # Support ALLOWED_ORIGINS env override (comma-separated)
     import os
     raw = os.getenv("ALLOWED_ORIGINS") or extra or ""
     if raw:
@@ -82,6 +89,7 @@ def _allowed_origins() -> list[str]:
             if o:
                 origins.add(o)
     return sorted(origins)
+
 
 ALLOWED_ORIGINS = _allowed_origins()
 
@@ -93,7 +101,8 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "x-bootstrap-secret"],
 )
 
-app.add_middleware(RateLimitMiddleware, store=RateLimitStore(settings.RATE_LIMIT_TABLE or None))
+session_factory = get_session_factory()
+app.add_middleware(RateLimitMiddleware, store=RateLimitStore(session_factory))
 
 
 app.include_router(admin_blog, prefix="/admin")

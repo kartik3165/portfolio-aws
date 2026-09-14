@@ -1,7 +1,8 @@
-from unittest.mock import patch, AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
+
 from app.main import app
 
 client = TestClient(app)

@@ -1,9 +1,12 @@
 
-import pytest
 import asyncio
 from unittest.mock import MagicMock
+
+import pytest
+
 from app.repositories.blog_repo import BlogRepo
 from app.repositories.project_repo import ProjectRepo
+
 
 @pytest.mark.asyncio
 async def test_blog_repo_filters_drafts(mocker):

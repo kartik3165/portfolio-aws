@@ -1,63 +1,57 @@
-from datetime import datetime, timezone
-from uuid import UUID
-from uuid6 import uuid7
-from boto3.dynamodb.conditions import Key
-# We need ClientError for delete_comment exception handling
-from botocore.exceptions import ClientError
+from datetime import UTC, datetime
 
-from app.db.dynamo import comments_table
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from uuid6 import uuid7
+
+from app.db.models import Comment
 
 
 class CommentRepo:
-    def __init__(self):
-        self.table = comments_table()
+    def __init__(self, session: AsyncSession):
+        self.session = session
 
-    async def list_comments(self, blog_id: UUID):
-        res = self.table.query(
-            KeyConditionExpression=Key("PK").eq(f"BLOG#{blog_id}")
+    async def list_comments(self, blog_id: str):
+        stmt = select(Comment).where(Comment.blog_id == blog_id).order_by(Comment.created_at.desc())
+        result = await self.session.execute(stmt)
+        comments = result.scalars().all()
+        
+        return [
+            {
+                "id": c.id,
+                "name": c.name,
+                "body": c.body,
+                "date": c.date,
+                "timestamp": c.created_at,
+            }
+            for c in comments
+        ]
+
+    async def create_comment(self, blog_id: str, name: str, body: str):
+        now = datetime.now(UTC)
+        comment_id = str(uuid7())
+
+        new_comment = Comment(
+            id=comment_id,
+            blog_id=blog_id,
+            name=name,
+            body=body,
+            date=now.strftime("%d %b %Y"),
+            created_at=now.isoformat(),
         )
-        return res.get("Items", [])
-
-    async def create_comment(self, blog_id: UUID, name: str, body: str):
-        now = datetime.now(timezone.utc)
-        comment_id = uuid7()
-
-        item = {
-            "PK": f"BLOG#{blog_id}",
-            "SK": f"TIME#{now.isoformat()}#{comment_id.hex[:6]}",
-            "id": str(comment_id),
-            "name": name,
-            "body": body,
-            "date": now.strftime("%d %b %Y"),
-            "timestamp": now.isoformat(),
+        
+        self.session.add(new_comment)
+        await self.session.flush()
+        
+        return {
+            "id": new_comment.id,
+            "name": new_comment.name,
+            "body": new_comment.body,
+            "date": new_comment.date,
+            "timestamp": new_comment.created_at,
         }
 
-        self.table.put_item(Item=item)
-        return item
-
     async def delete_comment(self, blog_id: str, comment_id: str, email: str):
-        from boto3.dynamodb.conditions import Attr
-        
-        try:
-            # Query the blog partition and filter by id
-            response = self.table.query(
-                KeyConditionExpression=Key("PK").eq(f"BLOG#{blog_id}"),
-                FilterExpression=Attr("id").eq(comment_id)
-            )
-            items = response.get("Items", [])
-            
-            if not items:
-                return False
-                
-            comment = items[0]
-            
-            self.table.delete_item(
-                Key={
-                    "PK": comment["PK"],
-                    "SK": comment["SK"]
-                }
-            )
-            return True
-        except Exception as e:
-            print(f"Error deleting comment: {e}")
-            return False
+        stmt = delete(Comment).where(Comment.id == comment_id, Comment.blog_id == blog_id)
+        result = await self.session.execute(stmt)
+        return result.rowcount > 0

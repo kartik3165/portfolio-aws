@@ -1,9 +1,10 @@
 import asyncio
 import hmac
 
-from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse
 
+from app.api.deps import get_auth_repo
 from app.core.config import settings
 from app.core.security import (
     COOKIE_NAMES,
@@ -55,7 +56,10 @@ async def _check_lockout(repo: AuthRepo) -> None:
 
 
 @router.post("/auth/init", response_model=AdminAuthInit)
-async def init_admin_credentials(bootstrap_secret: str = Header(..., alias="x-bootstrap-secret")):
+async def init_admin_credentials(
+    bootstrap_secret: str = Header(..., alias="x-bootstrap-secret"),
+    repo: AuthRepo = Depends(get_auth_repo)
+):
     """Initialize admin credentials with TOTP setup (one-time setup, requires bootstrap secret)"""
     if not settings.BOOTSTRAP_SECRET:
         raise HTTPException(
@@ -64,8 +68,6 @@ async def init_admin_credentials(bootstrap_secret: str = Header(..., alias="x-bo
         )
     if not hmac.compare_digest(bootstrap_secret, settings.BOOTSTRAP_SECRET):
         raise HTTPException(status_code=401, detail="Invalid bootstrap secret")
-
-    repo = AuthRepo()
 
     creds = await repo.get_credentials()
     if creds:
@@ -90,9 +92,11 @@ async def init_admin_credentials(bootstrap_secret: str = Header(..., alias="x-bo
 
 
 @router.post("/login", response_model=dict)
-async def admin_login(payload: AdminLoginRequest):
+async def admin_login(
+    payload: AdminLoginRequest,
+    repo: AuthRepo = Depends(get_auth_repo)
+):
     """Login step 1: verify email + password, return a short-lived preauth token"""
-    repo = AuthRepo()
     await _check_lockout(repo)
 
     creds = await repo.get_credentials()
@@ -121,9 +125,11 @@ async def admin_login(payload: AdminLoginRequest):
 
 
 @router.post("/login/totp", response_model=dict)
-async def admin_login_with_totp(payload: PreauthLoginRequest):
+async def admin_login_with_totp(
+    payload: PreauthLoginRequest,
+    repo: AuthRepo = Depends(get_auth_repo)
+):
     """Login step 2: verify TOTP against the preauth proof, issue session cookies"""
-    repo = AuthRepo()
     await _check_lockout(repo)
 
     try:
@@ -167,7 +173,10 @@ async def admin_login_with_totp(payload: PreauthLoginRequest):
 
 
 @router.post("/refresh", response_model=dict)
-async def refresh_tokens(refresh_token: str = Cookie(None)):
+async def refresh_tokens(
+    refresh_token: str = Cookie(None),
+    repo: AuthRepo = Depends(get_auth_repo)
+):
     """Refresh access token (and rotate refresh token) using the refresh cookie"""
     if not refresh_token:
         raise HTTPException(status_code=401, detail="Tokens required")
@@ -177,7 +186,6 @@ async def refresh_tokens(refresh_token: str = Cookie(None)):
     if not email:
         raise HTTPException(status_code=401, detail="Invalid refresh token")
 
-    repo = AuthRepo()
     creds = await repo.get_credentials()
     if not creds or creds["email"] != email:
         raise HTTPException(status_code=401, detail="Invalid refresh token")
@@ -207,9 +215,11 @@ async def refresh_tokens(refresh_token: str = Cookie(None)):
 
 
 @router.post("/logout")
-async def logout(refresh_token: str = Cookie(None)):
+async def logout(
+    refresh_token: str = Cookie(None),
+    repo: AuthRepo = Depends(get_auth_repo)
+):
     """Logout: revoke refresh tokens and clear cookies"""
-    repo = AuthRepo()
     if refresh_token:
         try:
             payload = verify_token(refresh_token, "refresh")
@@ -226,9 +236,11 @@ async def logout(refresh_token: str = Cookie(None)):
 
 
 @router.get("/auth", response_model=AdminAuthResponse)
-async def get_admin_credentials(email: str = Depends(get_current_email)):
+async def get_admin_credentials(
+    email: str = Depends(get_current_email),
+    repo: AuthRepo = Depends(get_auth_repo)
+):
     """Get current admin email (requires valid access cookie)"""
-    repo = AuthRepo()
     creds = await repo.get_credentials()
     if not creds:
         raise HTTPException(status_code=404, detail="Admin credentials not initialized")
@@ -239,9 +251,9 @@ async def get_admin_credentials(email: str = Depends(get_current_email)):
 async def rotate_totp_secret(
     payload: TOTPRotateRequest,
     email: str = Depends(get_current_email),
+    repo: AuthRepo = Depends(get_auth_repo)
 ):
     """Start TOTP rotation: prove current code, get a new secret to scan (not yet active)"""
-    repo = AuthRepo()
     creds = await repo.get_credentials()
     if not creds:
         raise HTTPException(status_code=404, detail="Admin credentials not initialized")
@@ -263,9 +275,9 @@ async def rotate_totp_secret(
 async def confirm_totp_secret(
     payload: TOTPConfirmRequest,
     email: str = Depends(get_current_email),
+    repo: AuthRepo = Depends(get_auth_repo)
 ):
     """Confirm a pending TOTP secret with a code from the new device"""
-    repo = AuthRepo()
     creds = await repo.get_credentials()
     if not creds:
         raise HTTPException(status_code=404, detail="Admin credentials not initialized")
@@ -282,9 +294,11 @@ async def confirm_totp_secret(
 
 
 @router.post("/backup-codes", response_model=dict)
-async def regenerate_backup_codes(email: str = Depends(get_current_email)):
+async def regenerate_backup_codes(
+    email: str = Depends(get_current_email),
+    repo: AuthRepo = Depends(get_auth_repo)
+):
     """Regenerate single-use recovery codes (requires an existing valid session)"""
-    repo = AuthRepo()
     creds = await repo.get_credentials()
     if not creds:
         raise HTTPException(status_code=404, detail="Admin credentials not initialized")

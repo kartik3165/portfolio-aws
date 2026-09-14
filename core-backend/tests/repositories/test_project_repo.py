@@ -1,8 +1,7 @@
 import asyncio
+from unittest.mock import patch
 
-from unittest.mock import MagicMock, patch
 import pytest
-
 from botocore.exceptions import ClientError
 
 
@@ -45,8 +44,6 @@ class TestProjectRepo:
 
     def test_get_project_error(self):
         from app.repositories.project_repo import ProjectRepo
-        from app.repositories.project_repo import ClientError
-        from app.repositories.project_repo import Key, Attr
         with patch("app.repositories.project_repo.projects_table") as tbl_factory:
             tbl = tbl_factory.return_value
             tbl.get_item.side_effect = _client_error("SomeError")

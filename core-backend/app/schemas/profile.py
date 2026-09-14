@@ -1,5 +1,6 @@
+
 from pydantic import BaseModel
-from typing import List, Optional
+
 
 class Experience(BaseModel):
     id: str
@@ -7,49 +8,49 @@ class Experience(BaseModel):
     company: str
     period: str
     location: str
-    description: List[str]
+    description: list[str]
 
 class ExperienceCreate(BaseModel):
     role: str
     company: str
     period: str
     location: str
-    description: List[str]
+    description: list[str]
 
 class ExperienceUpdate(BaseModel):
-    role: Optional[str] = None
-    company: Optional[str] = None
-    period: Optional[str] = None
-    location: Optional[str] = None
-    description: Optional[List[str]] = None
+    role: str | None = None
+    company: str | None = None
+    period: str | None = None
+    location: str | None = None
+    description: list[str] | None = None
 
 class ExperienceResponse(BaseModel):
-    experience: List[Experience]
+    experience: list[Experience]
 
 class ResearchPaper(BaseModel):
     id: str
     title: str
     publication: str
     description: str
-    tags: List[str]
+    tags: list[str]
     link: str
 
 class ResearchPaperCreate(BaseModel):
     title: str
     publication: str
     description: str
-    tags: List[str]
+    tags: list[str]
     link: str
 
 class ResearchPaperUpdate(BaseModel):
-    title: Optional[str] = None
-    publication: Optional[str] = None
-    description: Optional[str] = None
-    tags: Optional[List[str]] = None
-    link: Optional[str] = None
+    title: str | None = None
+    publication: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+    link: str | None = None
 
 class ResearchPaperResponse(BaseModel):
-    research_papers: List[ResearchPaper]
+    research_papers: list[ResearchPaper]
 
 class Achievement(BaseModel):
     id: str
@@ -61,27 +62,27 @@ class AchievementCreate(BaseModel):
     description: str
 
 class AchievementUpdate(BaseModel):
-    title: Optional[str] = None
-    description: Optional[str] = None
+    title: str | None = None
+    description: str | None = None
 
 
 class AchievementResponse(BaseModel):
-    achievements: List[Achievement]
+    achievements: list[Achievement]
 
 
 class Bio(BaseModel):
     summary: str
-    highlights: List[str]
+    highlights: list[str]
     about_intro: str
     story: str
-    hero_image: Optional[str] = None  # Hero/landing page image URL
-    about_image: Optional[str] = None  # About page image URL
+    hero_image: str | None = None  # Hero/landing page image URL
+    about_image: str | None = None  # About page image URL
 
 
 class BioUpdate(BaseModel):
     summary: str
-    highlights: List[str]
+    highlights: list[str]
     about_intro: str
     story: str
-    hero_image: Optional[str] = None  # Hero/landing page image URL
-    about_image: Optional[str] = None  # About page image URL
+    hero_image: str | None = None  # Hero/landing page image URL
+    about_image: str | None = None  # About page image URL

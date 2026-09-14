@@ -1,7 +1,6 @@
-from unittest.mock import patch, AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from botocore.exceptions import ClientError
-
 
 BLOG_PAYLOAD = {
     "slug": "test-blog",

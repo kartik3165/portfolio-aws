@@ -1,8 +1,7 @@
 import asyncio
-
 from unittest.mock import MagicMock, patch
-import pytest
 
+import pytest
 from botocore.exceptions import ClientError
 
 

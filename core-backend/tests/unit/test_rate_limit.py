@@ -1,11 +1,9 @@
-import os
-from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.middleware.rate_limit import RateLimitMiddleware, _client_ip, _rule_for
-from app.repositories.rate_limit_repo import RateLimitStore
 
 
 def make_scope(**overrides):
@@ -29,7 +27,7 @@ class StubStore:
     def enabled(self):
         return self._enabled
 
-    def increment(self, ip, rule_id, window_seconds):
+    async def increment(self, ip, rule_id, window_seconds):
         self.calls.append((ip, rule_id, window_seconds))
         self.count += 1
         return self.count
@@ -69,47 +67,8 @@ def test_rule_for_comment_and_no_rule_returns_none():
     assert _rule_for("/public/blogs") is None
 
 
-def test_store_increment_builds_window_key_and_ttl():
-    table = MagicMock()
-    table.update_item.return_value = {"Attributes": {"requests": 4}}
-    store = RateLimitStore(table_name="RateLimitsTable")
-    store._table = MagicMock(return_value=table)
-
-    count = store.increment("203.0.113.9", "/admin/login", 60)
-
-    assert count == 4
-    call = table.update_item.call_args.kwargs
-    assert call["Key"]["PK"] == "RATE#203.0.113.9"
-    window_start = int(call["Key"]["SK"].split("#")[-1])
-    assert call["Key"]["SK"].startswith("/admin/login#")
-    assert call["UpdateExpression"] == "ADD requests :one SET expires_at = :expires"
-    assert call["ExpressionAttributeValues"][":one"] == 1
-    assert call["ExpressionAttributeValues"][":expires"] == window_start + 60
-    assert call["ReturnValues"] == "ALL_NEW"
-
-
-def test_store_enabled_via_env_var():
-    with patch.dict(os.environ, {"RATE_LIMIT_TABLE": "RateLimitsTable"}, clear=False):
-        store = RateLimitStore()
-        assert store.enabled is True
-        assert store.table_name == "RateLimitsTable"
-
-
-def test_store_table_resolves_through_dynamo():
-    ddb = MagicMock()
-    ddb.Table.return_value = "tbl"
-    with patch("app.repositories.rate_limit_repo.get_dynamodb", return_value=ddb):
-        store = RateLimitStore(table_name="RateLimitsTable")
-        assert store._table() == "tbl"
-        ddb.Table.assert_called_once_with("RateLimitsTable")
-
-
-def test_store_disabled_when_no_table():
-    assert RateLimitStore(table_name="").enabled is False
-    assert RateLimitStore(table_name="RateLimitsTable").enabled is True
-
-
-def test_middleware_passes_through_under_limit():
+@pytest.mark.asyncio
+async def test_middleware_passes_through_under_limit():
     store = StubStore()
     app = FastAPI()
 
@@ -124,7 +83,8 @@ def test_middleware_passes_through_under_limit():
     assert store.calls and store.calls[0][1] == "/admin/login"
 
 
-def test_middleware_429_after_limit():
+@pytest.mark.asyncio
+async def test_middleware_429_after_limit():
     store = StubStore(count=10)
     app = FastAPI()
 
@@ -139,7 +99,8 @@ def test_middleware_429_after_limit():
     assert "Retry-After" in resp.headers
 
 
-def test_middleware_get_on_comment_list_does_not_write():
+@pytest.mark.asyncio
+async def test_middleware_get_on_comment_list_does_not_write():
     store = StubStore()
     app = FastAPI()
 
@@ -153,7 +114,8 @@ def test_middleware_get_on_comment_list_does_not_write():
     assert store.calls == []
 
 
-def test_middleware_post_comment_writes():
+@pytest.mark.asyncio
+async def test_middleware_post_comment_writes():
     store = StubStore()
     app = FastAPI()
 
@@ -167,7 +129,8 @@ def test_middleware_post_comment_writes():
     assert store.calls and store.calls[0][1] == "/public/comment/"
 
 
-def test_middleware_non_rule_post_does_not_write():
+@pytest.mark.asyncio
+async def test_middleware_non_rule_post_does_not_write():
     store = StubStore()
     app = FastAPI()
 
@@ -181,7 +144,8 @@ def test_middleware_non_rule_post_does_not_write():
     assert store.calls == []
 
 
-def test_middleware_disabled_store_passthrough():
+@pytest.mark.asyncio
+async def test_middleware_disabled_store_passthrough():
     store = StubStore(enabled=False)
     app = FastAPI()
 
@@ -195,7 +159,8 @@ def test_middleware_disabled_store_passthrough():
     assert store.calls == []
 
 
-def test_middleware_options_preflight_not_limited():
+@pytest.mark.asyncio
+async def test_middleware_options_preflight_not_limited():
     store = StubStore()
     app = FastAPI()
 
@@ -209,11 +174,12 @@ def test_middleware_options_preflight_not_limited():
     assert store.calls == []
 
 
-def test_middleware_fails_open_on_store_error():
+@pytest.mark.asyncio
+async def test_middleware_fails_open_on_store_error():
     store = StubStore()
 
-    def boom(*args, **kwargs):
-        raise RuntimeError("dynamo down")
+    async def boom(*args, **kwargs):
+        raise RuntimeError("db down")
 
     store.increment = boom
     app = FastAPI()

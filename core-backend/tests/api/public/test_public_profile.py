@@ -1,5 +1,4 @@
-from unittest.mock import patch, AsyncMock
-from botocore.exceptions import ClientError
+from unittest.mock import AsyncMock, patch
 
 
 def test_get_experience_success(client):

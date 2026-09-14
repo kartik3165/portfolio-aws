@@ -1,5 +1,5 @@
-from pydantic import BaseModel, HttpUrl, Field
-from typing import List
+
+from pydantic import BaseModel, Field
 
 
 class BlogSummary(BaseModel):
@@ -11,8 +11,8 @@ class BlogSummary(BaseModel):
     date: str
     readtime: str
     image: str
-    gallery: List[str] = []
-    tags: List[str]
+    gallery: list[str] = []
+    tags: list[str]
     created_at: str
     updated_at: str
 
@@ -34,8 +34,8 @@ class BlogCreate(BaseModel):
     readtime: str = Field(max_length=50)
     image: str = Field(max_length=1000)
     is_draft: bool = False
-    gallery: List[str] = []
-    tags: List[str] = []
+    gallery: list[str] = []
+    tags: list[str] = []
     content: str = Field(max_length=200_000)
 
 class BlogUpdate(BaseModel):
@@ -47,8 +47,8 @@ class BlogUpdate(BaseModel):
     readtime: str | None = Field(default=None, max_length=50)
     image: str | None = Field(default=None, max_length=1000)
     is_draft: bool | None = None
-    gallery: List[str] | None = None
-    tags: List[str] | None = None
+    gallery: list[str] | None = None
+    tags: list[str] | None = None
     content: str | None = Field(default=None, max_length=200_000)
 
 class BlogDelete(BaseModel):

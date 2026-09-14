@@ -5,17 +5,13 @@ from datetime import datetime, timedelta
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from pyotp import TOTP, random_base32
-
 from cryptography.fernet import Fernet
+from pyotp import TOTP, random_base32
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.dynamo import profile_table
 from app.core.config import settings
-
-CREDENTIALS_PK = "ADMIN#CREDENTIALS"
-CREDENTIALS_SK = "METADATA"
-ATTEMPTS_PK = "ADMIN#LOGIN_ATTEMPTS"
-ATTEMPTS_SK = "COUNTER"
+from app.db.models import AdminCredentials, LoginAttempts
 
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 15
@@ -30,8 +26,8 @@ _TOTP_RE = re.compile(r"^\d{6}$")
 
 
 class AuthRepo:
-    def __init__(self):
-        self.table = profile_table()
+    def __init__(self, session: AsyncSession):
+        self.session = session
         self.ph = PasswordHasher()
 
     @staticmethod
@@ -67,25 +63,37 @@ class AuthRepo:
 
     async def get_credentials(self) -> dict | None:
         """Retrieve stored admin credentials (decrypting TOTP material)"""
-        try:
-            response = self.table.get_item(
-                Key={"PK": CREDENTIALS_PK, "SK": CREDENTIALS_SK}
-            )
-            item = response.get("Item")
-            if item and "token_version" in item:
-                item["token_version"] = int(item["token_version"])
-            if item and "totp_secret" in item:
-                item["totp_secret"] = self._decrypt_secret(
-                    item["totp_secret"], item.get("totp_secret_enc", False)
-                )
-            if item and "pending_totp_secret" in item:
-                item["pending_totp_secret"] = self._decrypt_secret(
-                    item["pending_totp_secret"], item.get("pending_totp_secret_enc", False)
-                )
-            return item
-        except Exception as e:
-            print(f"Error getting credentials: {e}")
+        stmt = select(AdminCredentials).where(AdminCredentials.id == 1)
+        result = await self.session.execute(stmt)
+        creds = result.scalar_one_or_none()
+        
+        if not creds:
             return None
+        
+        item = {
+            "email": creds.email,
+            "password_hash": creds.password_hash,
+            "totp_secret": creds.totp_secret,
+            "totp_secret_enc": creds.totp_secret_enc,
+            "pending_totp_secret": creds.pending_totp_secret,
+            "pending_totp_secret_enc": creds.pending_totp_secret_enc,
+            "backup_codes": creds.backup_codes,
+            "token_version": creds.token_version,
+            "last_refresh_jti": creds.last_refresh_jti,
+            "created_at": creds.created_at,
+            "updated_at": creds.updated_at,
+        }
+        
+        if item.get("totp_secret"):
+            item["totp_secret"] = self._decrypt_secret(
+                item["totp_secret"], item.get("totp_secret_enc", False)
+            )
+        if item.get("pending_totp_secret"):
+            item["pending_totp_secret"] = self._decrypt_secret(
+                item["pending_totp_secret"], item.get("pending_totp_secret_enc", False)
+            )
+        
+        return item
 
     async def init_credentials(self, email: str, password: str) -> dict:
         """Initialize credentials from environment variables (one-time setup)"""
@@ -97,26 +105,21 @@ class AuthRepo:
 
         totp_secret_enc, totp_enc = self._encrypt_secret(totp_secret)
 
-        item = {
-            "PK": CREDENTIALS_PK,
-            "SK": CREDENTIALS_SK,
-            "email": normalized_email,
-            "password_hash": password_hash,
-            "totp_secret": totp_secret_enc,
-            "totp_secret_enc": totp_enc,
-            "token_version": 0,
-            "backup_codes": [
-                {"hash": self._hash_backup_code(code), "used": False}
-                for code in backup_codes
-            ],
-            "created_at": now,
-            "updated_at": now,
-        }
-
-        self.table.put_item(
-            Item=item,
-            ConditionExpression="attribute_not_exists(PK) AND attribute_not_exists(SK)",
+        new_creds = AdminCredentials(
+            id=1,
+            email=normalized_email,
+            password_hash=password_hash,
+            totp_secret=totp_secret_enc,
+            totp_secret_enc=totp_enc,
+            token_version=0,
+            backup_codes=str([{"hash": self._hash_backup_code(code), "used": False} for code in backup_codes]),
+            created_at=now,
+            updated_at=now,
         )
+        
+        self.session.add(new_creds)
+        await self.session.flush()
+        
         return {"email": normalized_email, "totp_secret": totp_secret, "backup_codes": backup_codes}
 
     def verify_password(self, password_hash: str, password: str) -> bool:
@@ -143,51 +146,42 @@ class AuthRepo:
     async def set_pending_totp_secret(self, email: str, secret: str) -> None:
         """Store a pending TOTP secret awaiting confirmation (encrypted at rest)"""
         secret_enc, enc = self._encrypt_secret(secret)
-        self.table.update_item(
-            Key={"PK": CREDENTIALS_PK, "SK": CREDENTIALS_SK},
-            UpdateExpression="SET pending_totp_secret = :secret, pending_totp_secret_enc = :enc, updated_at = :now",
-            ExpressionAttributeValues={
-                ":secret": secret_enc,
-                ":enc": enc,
-                ":now": datetime.now().isoformat(),
-            },
-            ConditionExpression="attribute_exists(PK) AND attribute_exists(SK)",
+        now = datetime.now().isoformat()
+        
+        stmt = update(AdminCredentials).where(AdminCredentials.id == 1).values(
+            pending_totp_secret=secret_enc,
+            pending_totp_secret_enc=enc,
+            updated_at=now,
         )
+        await self.session.execute(stmt)
 
     async def confirm_pending_totp_secret(self, email: str, secret: str) -> None:
         """Promote the pending TOTP secret to active (re-encrypted at rest)"""
         secret_enc, enc = self._encrypt_secret(secret)
-        self.table.update_item(
-            Key={"PK": CREDENTIALS_PK, "SK": CREDENTIALS_SK},
-            UpdateExpression=(
-                "SET totp_secret = :secret, totp_secret_enc = :enc, "
-                "pending_totp_secret = :blank, pending_totp_secret_enc = :blank_enc, "
-                "updated_at = :now"
-            ),
-            ExpressionAttributeValues={
-                ":secret": secret_enc,
-                ":enc": enc,
-                ":blank": "",
-                ":blank_enc": False,
-                ":now": datetime.now().isoformat(),
-            },
-            ConditionExpression="attribute_exists(PK) AND attribute_exists(SK)",
+        now = datetime.now().isoformat()
+        
+        stmt = update(AdminCredentials).where(AdminCredentials.id == 1).values(
+            totp_secret=secret_enc,
+            totp_secret_enc=enc,
+            pending_totp_secret="",
+            pending_totp_secret_enc=False,
+            updated_at=now,
         )
+        await self.session.execute(stmt)
 
     async def replace_backup_codes(self, email: str, codes: list[str]) -> None:
         """Replace the stored backup codes (used on regeneration)"""
-        self.table.update_item(
-            Key={"PK": CREDENTIALS_PK, "SK": CREDENTIALS_SK},
-            UpdateExpression="SET backup_codes = :codes, updated_at = :now",
-            ExpressionAttributeValues={
-                ":codes": [
-                    {"hash": self._hash_backup_code(code), "used": False}
-                    for code in codes
-                ],
-                ":now": datetime.now().isoformat(),
-            },
-            ConditionExpression="attribute_exists(PK) AND attribute_exists(SK)",
+        now = datetime.now().isoformat()
+        backup_codes_data = [
+            {"hash": self._hash_backup_code(code), "used": False}
+            for code in codes
+        ]
+        
+        stmt = update(AdminCredentials).where(AdminCredentials.id == 1).values(
+            backup_codes=str(backup_codes_data),
+            updated_at=now,
         )
+        await self.session.execute(stmt)
 
     async def consume_backup_code(self, code: str) -> bool:
         """Validate and single-use consume a backup code for MFA recovery"""
@@ -196,7 +190,13 @@ class AuthRepo:
             return False
 
         code_hash = self._hash_backup_code(code)
-        codes = creds["backup_codes"]
+        # Parse the string representation of the list
+        import ast
+        try:
+            codes = ast.literal_eval(creds["backup_codes"])
+        except Exception:
+            return False
+        
         consumed = False
         for entry in codes:
             if entry.get("hash") == code_hash and not entry.get("used", False):
@@ -206,65 +206,53 @@ class AuthRepo:
         if not consumed:
             return False
 
-        self.table.update_item(
-            Key={"PK": CREDENTIALS_PK, "SK": CREDENTIALS_SK},
-            UpdateExpression="SET backup_codes = :codes, updated_at = :now",
-            ExpressionAttributeValues={
-                ":codes": codes,
-                ":now": datetime.now().isoformat(),
-            },
-            ConditionExpression="attribute_exists(PK) AND attribute_exists(SK)",
+        now = datetime.now().isoformat()
+        stmt = update(AdminCredentials).where(AdminCredentials.id == 1).values(
+            backup_codes=str(codes),
+            updated_at=now,
         )
+        await self.session.execute(stmt)
         return True
 
     async def revoke_tokens(self, email: str) -> None:
         """Increment token version, invalidating all issued refresh tokens"""
-        self.table.update_item(
-            Key={"PK": CREDENTIALS_PK, "SK": CREDENTIALS_SK},
-            UpdateExpression="ADD token_version :one",
-            ExpressionAttributeValues={":one": 1},
-            ConditionExpression="attribute_exists(PK) AND attribute_exists(SK)",
+        stmt = update(AdminCredentials).where(AdminCredentials.id == 1).values(
+            token_version=AdminCredentials.token_version + 1,
         )
+        await self.session.execute(stmt)
 
     async def set_last_refresh_jti(self, email: str, jti: str) -> None:
         """Persist the most recently issued refresh token id for reuse detection"""
-        self.table.update_item(
-            Key={"PK": CREDENTIALS_PK, "SK": CREDENTIALS_SK},
-            UpdateExpression="SET last_refresh_jti = :jti, updated_at = :now",
-            ExpressionAttributeValues={
-                ":jti": jti,
-                ":now": datetime.now().isoformat(),
-            },
-            ConditionExpression="attribute_exists(PK) AND attribute_exists(SK)",
+        now = datetime.now().isoformat()
+        
+        stmt = update(AdminCredentials).where(AdminCredentials.id == 1).values(
+            last_refresh_jti=jti,
+            updated_at=now,
         )
+        await self.session.execute(stmt)
 
     # --- Login attempt lockout ---
 
     async def is_locked_out(self) -> bool:
-        try:
-            response = self.table.get_item(
-                Key={"PK": ATTEMPTS_PK, "SK": ATTEMPTS_SK}
-            )
-            item = response.get("Item")
-        except Exception as e:
-            print(f"Error reading login attempts: {e}")
-            return False
+        stmt = select(LoginAttempts).where(LoginAttempts.id == 1)
+        result = await self.session.execute(stmt)
+        item = result.scalar_one_or_none()
+        
         if not item:
             return False
-        locked_until = item.get("locked_until")
+        locked_until = item.locked_until
         if not locked_until:
             return False
         return datetime.fromisoformat(locked_until) > datetime.now()
 
     async def retry_after_seconds(self) -> int:
-        try:
-            response = self.table.get_item(
-                Key={"PK": ATTEMPTS_PK, "SK": ATTEMPTS_SK}
-            )
-            item = response.get("Item") or {}
-        except Exception:
+        stmt = select(LoginAttempts).where(LoginAttempts.id == 1)
+        result = await self.session.execute(stmt)
+        item = result.scalar_one_or_none()
+        
+        if not item:
             return LOCKOUT_MINUTES * 60
-        locked_until = item.get("locked_until")
+        locked_until = item.locked_until
         if not locked_until:
             return 0
         remaining = datetime.fromisoformat(locked_until) - datetime.now()
@@ -273,34 +261,35 @@ class AuthRepo:
     async def record_failed_attempt(self) -> None:
         """Increment failure counter; lock the account after MAX_FAILED_ATTEMPTS"""
         now = datetime.now()
-        try:
-            response = self.table.update_item(
-                Key={"PK": ATTEMPTS_PK, "SK": ATTEMPTS_SK},
-                UpdateExpression=(
-                    "ADD fail_count :one "
-                    "SET updated_at = :now"
-                ),
-                ExpressionAttributeValues={
-                    ":one": 1,
-                    ":now": now.isoformat(),
-                },
-                ReturnValues="ALL_NEW",
+        stmt = select(LoginAttempts).where(LoginAttempts.id == 1)
+        result = await self.session.execute(stmt)
+        item = result.scalar_one_or_none()
+        
+        if not item:
+            # Create new record
+            new_attempts = LoginAttempts(
+                id=1,
+                fail_count=1,
+                updated_at=now.isoformat(),
             )
-        except Exception as e:
-            print(f"Error recording failed attempt: {e}")
+            self.session.add(new_attempts)
+            await self.session.flush()
             return
-
-        fail_count = (response.get("Attributes") or {}).get("fail_count", 1)
-        if fail_count >= MAX_FAILED_ATTEMPTS:
+        
+        new_fail_count = (item.fail_count or 0) + 1
+        stmt = update(LoginAttempts).where(LoginAttempts.id == 1).values(
+            fail_count=new_fail_count,
+            updated_at=now.isoformat(),
+        )
+        await self.session.execute(stmt)
+        
+        if new_fail_count >= MAX_FAILED_ATTEMPTS:
             locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
-            self.table.update_item(
-                Key={"PK": ATTEMPTS_PK, "SK": ATTEMPTS_SK},
-                UpdateExpression="SET locked_until = :until",
-                ExpressionAttributeValues={":until": locked_until.isoformat()},
+            stmt = update(LoginAttempts).where(LoginAttempts.id == 1).values(
+                locked_until=locked_until.isoformat(),
             )
+            await self.session.execute(stmt)
 
     async def clear_failed_attempts(self) -> None:
-        try:
-            self.table.delete_item(Key={"PK": ATTEMPTS_PK, "SK": ATTEMPTS_SK})
-        except Exception as e:
-            print(f"Error clearing login attempts: {e}")
+        stmt = delete(LoginAttempts).where(LoginAttempts.id == 1)
+        await self.session.execute(stmt)

@@ -1,13 +1,11 @@
 import re
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from uuid6 import uuid7
 
 from app.core.security import get_current_email
 from app.schemas.upload import PresignedUrlResponse, UploadRequest
 from app.services.storage import StorageService
-
-from uuid6 import uuid7
-from typing import Dict
 
 router = APIRouter(
     prefix="/upload",
@@ -86,7 +84,7 @@ async def generate_presigned_url(request: UploadRequest, email: str = Depends(ge
         raise HTTPException(status_code=500, detail="Failed to generate upload URL")
 
 
-@router.post("/upload-file", response_model=Dict[str, str])
+@router.post("/upload-file", response_model=dict[str, str])
 async def upload_file(
     file: UploadFile = File(...),
     folder: str = Form(...),

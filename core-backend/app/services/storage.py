@@ -1,7 +1,7 @@
-import boto3
 import os
+
+import boto3
 from botocore.config import Config
-from typing import Dict
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -28,7 +28,7 @@ class StorageService:
             region_name="auto",
         )
 
-    def generate_presigned_url(self, key: str, content_type: str) -> Dict[str, str]:
+    def generate_presigned_url(self, key: str, content_type: str) -> dict[str, str]:
         """
         Generate a presigned URL for PUT operation.
         """

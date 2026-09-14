@@ -1,16 +1,20 @@
-import asyncio
+from fastapi import APIRouter, Depends
 
-from fastapi import APIRouter
-
-from app.repositories.profile_repo import ProfileRepo
-from app.repositories.skills_repo import SkillsRepo
-from app.repositories.project_repo import ProjectRepo
+from app.api.deps import (
+    get_blog_repo,
+    get_profile_repo,
+    get_project_repo,
+    get_skills_repo,
+)
 from app.repositories.blog_repo import BlogRepo
+from app.repositories.profile_repo import ProfileRepo
+from app.repositories.project_repo import ProjectRepo
+from app.repositories.skills_repo import SkillsRepo
 
 router = APIRouter(prefix="/home", tags=["Home"])
 
 
-_INTERNAL_KEYS = ("PK", "SK", "created_at", "updated_at", "updated_by")
+_INTERNAL_KEYS = ("created_at", "updated_at", "updated_by")
 
 
 def _strip(item):
@@ -21,13 +25,16 @@ def _strip(item):
 
 
 @router.get("")
-async def get_home_data():
-    bio, skills, projects, blogs = await asyncio.gather(
-        ProfileRepo().get_bio(),
-        SkillsRepo().get_skills(),
-        ProjectRepo().list_projects(),
-        BlogRepo().list_blogs(),
-    )
+async def get_home_data(
+    profile_repo: ProfileRepo = Depends(get_profile_repo),
+    skills_repo: SkillsRepo = Depends(get_skills_repo),
+    project_repo: ProjectRepo = Depends(get_project_repo),
+    blog_repo: BlogRepo = Depends(get_blog_repo)
+):
+    bio = await profile_repo.get_bio()
+    skills = await skills_repo.get_skills()
+    projects = await project_repo.list_projects()
+    blogs = await blog_repo.list_blogs()
     return {
         "data": {
             "bio": _strip(bio),

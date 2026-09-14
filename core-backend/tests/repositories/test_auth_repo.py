@@ -1,12 +1,10 @@
 import asyncio
-
-from unittest.mock import MagicMock, patch, AsyncMock
-import pytest
+from unittest.mock import MagicMock
 
 from botocore.exceptions import ClientError
 
 from app.core.config import settings
-from app.repositories.auth_repo import AuthRepo, BACKUP_CODE_LENGTH
+from app.repositories.auth_repo import BACKUP_CODE_LENGTH, AuthRepo
 
 
 def run(coro):
@@ -109,8 +107,9 @@ class TestAuthRepo:
         table.update_item.assert_called_once()
 
     def test_is_locked_out(self):
-        from app.repositories.auth_repo import AuthRepo
         from datetime import datetime, timedelta
+
+        from app.repositories.auth_repo import AuthRepo
         table = MagicMock()
         table.get_item.return_value = {
             "Item": {"locked_until": (datetime.now() + timedelta(minutes=5)).isoformat()}
@@ -120,8 +119,9 @@ class TestAuthRepo:
         assert run(repo.is_locked_out()) is True
 
     def test_is_locked_out_false(self):
-        from app.repositories.auth_repo import AuthRepo
         from datetime import datetime, timedelta
+
+        from app.repositories.auth_repo import AuthRepo
         table = MagicMock()
         table.get_item.return_value = {
             "Item": {"locked_until": (datetime.now() - timedelta(minutes=5)).isoformat()}
@@ -155,8 +155,9 @@ class TestAuthRepo:
         assert run(repo.is_locked_out()) is False
 
     def test_retry_after_seconds_locked(self):
-        from app.repositories.auth_repo import AuthRepo
         from datetime import datetime, timedelta
+
+        from app.repositories.auth_repo import AuthRepo
         table = MagicMock()
         table.get_item.return_value = {
             "Item": {"locked_until": (datetime.now() + timedelta(minutes=2)).isoformat()}
