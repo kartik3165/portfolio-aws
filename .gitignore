@@ -34,3 +34,4 @@ aws-sam/
 *.sw?
 *.log
 npm-debug.log*
+*.db 

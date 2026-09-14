@@ -14,7 +14,7 @@ Please email `kartiknagare3165@gmail.com` with details. Do not open a public iss
 
 - Admin login is 2-step: password + TOTP/backup code. `JWT_SECRET` rotation invalidates all sessions.
 - Cookies are `HttpOnly`; prod uses `Secure=true` + `SameSite=none` for cross-site Pages → API Gateway. Local dev uses `Secure=false` + `SameSite=lax`.
-- Rate limiting is app-level (DynamoDB `RateLimitsTable`, fail-open if unavailable) plus API Gateway throttling; lockout after 5 failed logins (15 min).
+- Rate limiting is app-level (SQLite/D1 `rate_limits` table, fail-open if unavailable) plus API Gateway throttling; lockout after 5 failed logins (15 min).
 
 ## Uploads
 
