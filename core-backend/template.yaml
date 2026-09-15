@@ -44,6 +44,8 @@ Globals:
         CLOUDFLARE_ACCOUNT_ID_PARAM: /portfolio/CLOUDFLARE_ACCOUNT_ID
         CLOUDFLARE_DATABASE_ID_PARAM: /portfolio/CLOUDFLARE_DATABASE_ID
         CLOUDFLARE_D1_TOKEN_PARAM: /portfolio/CLOUDFLARE_D1_TOKEN
+        RATE_LIMIT_TABLE: RateLimitsTable
+        LOGIN_ATTEMPTS_TABLE: LoginAttemptsTable
 
 Resources:
   ServerlessHttpApi:
@@ -101,6 +103,17 @@ Resources:
               Action:
                 - ssm:GetParameters
               Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/portfolio/*"
+            - Sid: DynamoDBRateLimitLoginAttempts
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+                - dynamodb:Scan
+              Resource:
+                - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/RateLimitsTable"
+                - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/LoginAttemptsTable"
 
 Outputs:
   ApiUrl:

@@ -5,7 +5,7 @@
 | Folder | What it is | Stack | Swappable? |
 |---|---|---|---|
 | `frontend/` | Reference public site + admin CMS (`/admin`) | React 19 + Vite 7 + Tailwind | **Yes — replace with your own** |
-| `core-backend/` | **Core** — API for both apps | FastAPI + Mangum on AWS Lambda + API Gateway + DynamoDB + Cloudflare R2 | **No — keep** |
+| `core-backend/` | **Core** — API for both apps | FastAPI + Mangum on AWS Lambda + API Gateway + Cloudflare D1 (SQLite) + DynamoDB (rate limits) + Cloudflare R2 | **No — keep** |
 
 > **New to AWS / Cloudflare?** This guide is copy-paste friendly and safe to re-run. Local dev needs **no AWS account**.
 
@@ -20,8 +20,9 @@
 6. [Verify](#5-verify)
 7. [Production Gotchas](#6-production-gotchas)
 8. [Operations](#7-operations)
-9. [Troubleshooting](#8-troubleshooting)
-10. [Notes](#9-notes)
+9. [Migrating DynamoDB → D1](#8-migrating-dynamodb--d1)
+10. [Troubleshooting](#9-troubleshooting)
+11. [Notes](#10-notes)
 
 ---
 
@@ -37,9 +38,10 @@ graph TD
     subgraph Backend[AWS — ap-south-1]
         C[API Gateway<br/>https://api-id.execute-api.ap-south-1.amazonaws.com]
         D[Lambda - FastAPI + Mangum<br/>core-backend/app/main.py]
-        E[(DynamoDB<br/>6 tables)]
+        E[(Cloudflare D1<br/>SQLite — content)]
         F[(Cloudflare R2<br/>Images / Uploads)]
         G[(SSM Parameter Store<br/>/portfolio/* secrets)]
+        J[(DynamoDB<br/>RateLimitsTable + LoginAttemptsTable)]
     end
 
     A -->|GET /public/*| C
@@ -47,10 +49,11 @@ graph TD
     C --> D
     D --> E
     D --> F
+    D --> J
     D -. fetch secrets .-> G
 
     H[Local Dev<br/>Vite proxy :5173 → :8000] -.-> D
-    I[DynamoDB Local<br/>Docker :8001] -.-> D
+    I[(portfolio.db<br/>SQLite local)] -.-> D
 ```
 
 ```mermaid
@@ -58,14 +61,17 @@ sequenceDiagram
     participant U as Admin User
     participant FE as Frontend /admin
     participant API as API Gateway + Lambda
-    participant DB as DynamoDB
+    participant DB as D1 / SQLite
+    participant DY as DynamoDB
     U->>FE: POST /admin/login (email/password)
     FE->>API: POST /admin/login
-    API->>DB: get ADMIN#CREDENTIALS + check lockout
+    API->>DY: check lockout + record attempt
+    API->>DB: SELECT from admin_credentials
     API-->>FE: 200 {preauth_token} (5 min)
     U->>FE: Enter TOTP (6-digit)
     FE->>API: POST /admin/login/totp (preauth_token + code)
-    API->>DB: verify TOTP / backup_code + clear fails
+    API->>DB: verify TOTP / backup_code
+    API->>DY: clear failed attempts
     API-->>FE: Set-Cookie: access_token + refresh_token (HttpOnly)
     FE-->>U: Redirect to /admin dashboard
 ```
@@ -99,10 +105,9 @@ This repo is **backend-first**. Keep `core-backend/` and point any frontend at i
 |---|---|---|---|
 | Node.js + npm | 20+ | https://nodejs.org | `node -v && npm -v` |
 | Python | **3.13+** (`pyproject.toml:6`) | https://www.python.org | `python3 --version` |
-| Docker | latest | https://www.docker.com | `docker --version && docker ps` |
-| AWS CLI | v2 | https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html | `aws --version` (required even locally — `scripts/start_local_db.sh` uses `aws dynamodb list-tables --endpoint-url`) |
+| uv | latest | https://docs.astral.sh/uv/ | `uv --version` |
 | SAM CLI | latest | https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html | `sam --version` (prod only) |
-| Cloudflare account | — | https://dash.cloudflare.com | prod only: R2 bucket + Pages |
+| Cloudflare account | — | https://dash.cloudflare.com | prod only: D1 database + R2 bucket + Pages |
 
 **Prod only** — configure AWS:
 
@@ -123,21 +128,18 @@ sam --version
 ```bash
 cd core-backend
 
-# 1. Create & activate venv (Python 3.13)
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt   # or: pip install -e .
+# 1. Install dependencies
+uv sync
 
 # 2. Env — .env.example already has correct local defaults
 cp .env.example .env
 # Optional: edit .env — SITE_URL/R2_PUBLIC_BASE_URL already default to https://example.com / https://img.example.com
-# Ensure DYNAMODB_ENDPOINT is set if you want dynamodb-local:
-#   DYNAMODB_ENDPOINT=http://localhost:8001   (uncomment line 47 in .env)
 
-# 3. Start persistent local DynamoDB (Docker volume survives reboots; safe to re-run)
-./scripts/start_local_db.sh   # needs Docker + AWS CLI
+# 3. Init local SQLite database + seed bio data
+./scripts/init_local_sql.sh
 
 # 4. Run API
-uvicorn app.main:app --reload --port 8000
+uv run uvicorn app.main:app --reload --port 8000
 ```
 
 Expect: `Uvicorn running on http://127.0.0.1:8000` and docs at `http://localhost:8000/docs`.  
@@ -185,7 +187,10 @@ curl -X POST http://localhost:8000/admin/auth/init \
 
 | Var | Default | Purpose |
 |---|---|---|
-| `AWS_REGION` | `ap-south-1` | Lambda/DynamoDB region |
+| `DATABASE_URL` | `sqlite+aiosqlite:///./portfolio.db` | Local SQLite path (prod uses D1 REST API) |
+| `RATE_LIMIT_TABLE` | `RateLimitsTable` | DynamoDB table for rate limiting (high contention) |
+| `LOGIN_ATTEMPTS_TABLE` | `LoginAttemptsTable` | DynamoDB table for login lockout (high contention) |
+| `DYNAMODB_ENDPOINT` | *(empty)* | Uncomment for local DynamoDB (`http://localhost:8001`) |
 | `SITE_URL` | `https://example.com` | **Global base link** — share URLs + CORS origin derivation (`app/main.py:59`) |
 | `ALLOWED_ORIGINS` | *(empty)* | Extra CORS origins, comma-separated (appended) |
 | `R2_PUBLIC_BASE_URL` | `https://img.example.com` | **Global img base** — public R2/CDN URL (`services/storage.py:15`) |
@@ -193,8 +198,8 @@ curl -X POST http://localhost:8000/admin/auth/init \
 | `JWT_SECRET` | *(random)* | HS256 signing key — rotate via SSM |
 | `TOTP_ENCRYPTION_KEY` | *(Fernet key)* | Optional TOTP at-rest encryption |
 | `ADMIN_EMAIL / ADMIN_PASSWORD / BOOTSTRAP_SECRET` | `admin@example.com` / `change-me` | One-time `/admin/auth/init` |
-| `DYNAMODB_ENDPOINT` | `http://localhost:8001` (commented) | Uncomment for local DynamoDB |
 | `AUTH_COOKIE_SECURE / AUTH_COOKIE_SAMESITE` | `false` / `lax` local, `true` / `none` prod | Cookie flags (see gotchas) |
+| `CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_DATABASE_ID / CLOUDFLARE_D1_TOKEN` | *(empty)* | Cloudflare D1 credentials (prod only) |
 
 ### frontend/.env (copy from .env.example)
 
@@ -220,8 +225,8 @@ cd core-backend
 
 What it does:
 
-1. **SSM params** — `scripts/init_ssm.sh` creates `/portfolio/*` (`JWT_SECRET`, `BOOTSTRAP_SECRET`, `TOTP_ENCRYPTION_KEY`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `R2_*`). Prompts for admin email/password + R2 (account ID, key ID, secret, bucket, public URL). Skips existing params.
-2. **SAM build + deploy** — builds `template.yaml`, creates 6 DynamoDB tables (`BlogsTable`, `BlogCommentsTable`, `SkillsTable`, `ProjectsTable`, `ProfileTable`, `RateLimitsTable`), deploys Lambda + HTTP API Gateway. Honors `SITE_URL`/`ImgBaseUrl` SAM params (defaults in `template.yaml:26`).
+1. **SSM params** — `scripts/init_ssm.sh` creates `/portfolio/*` (`JWT_SECRET`, `BOOTSTRAP_SECRET`, `TOTP_ENCRYPTION_KEY`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `R2_*`, `CLOUDFLARE_*`). Prompts for admin email/password, R2 creds, and D1 credentials. Skips existing params.
+2. **SAM build + deploy** — builds `template.yaml`, deploys Lambda + HTTP API Gateway. Honors `SITE_URL`/`ImgBaseUrl` SAM params (defaults in `template.yaml:26`).
 3. **Admin init** — `POST /admin/auth/init` with `BOOTSTRAP_SECRET` from SSM, prints `totp_secret` + `backup_codes`.
 
 Output:
@@ -296,10 +301,10 @@ curl -s -o /dev/null -w "%{http_code}\n" https://example.com/          # 200
 ## 6. Production Gotchas
 
 - **Local vs prod cookies.** Local `.env.example:25` defaults `AUTH_COOKIE_SECURE=false` + `SAMESITE=lax` for `http://localhost`. Prod Lambda forces `Secure=true` + `SameSite=none` via `template.yaml:47` so Pages → API Gateway cross-site XHR sends cookies. Same-site deployments may tighten to `strict` — change both `app/core/config.py:28` and `template.yaml:48`.
-- **Never bundle `.env`.** Prod secrets come from SSM; `DYNAMODB_ENDPOINT` must be empty in Lambda. `.samignore` excludes `.env`/`.venv` from `sam build`.
+- **Never bundle `.env`.** Prod secrets come from SSM; `DATABASE_URL` should point to D1 in Lambda. `.samignore` excludes `.env`/`.venv` from `sam build`.
 - **CORS two places.** Backend derives origins from `SITE_URL` (`app/main.py:59` → `https://example.com`, `www.`, `admin.`, `www.admin.`, `localhost`, `pages.dev`). Gateway list is `template.yaml:64` (`CorsConfiguration`). Keep `SITE_URL`/`SiteUrl` and `VITE_SITE_URL` in sync.
-- **Rate limiting is app-level** (no WAF on HTTP APIs): `POST /admin/login` + `/admin/login/totp` 10/min, `/admin/auth/init` 5/5 min, `POST /public/comment/{blogId}` 30/10 min, plus 5 failed logins → 15 min lockout. Fail-open if rate table unavailable; gateway also throttles `POST /admin/login` bursts. Returns `429 Retry-After`.
-- **`sam deploy` is re-runnable.** DynamoDB tables (PAY_PER_REQUEST, 6 tables) are never replaced; schema-less, so new fields need no migration.
+- **Rate limiting is app-level + DynamoDB** (no WAF on HTTP APIs): `POST /admin/login` + `/admin/login/totp` 10/min, `/admin/auth/init` 5/5 min, `POST /public/comment/{blogId}` 30/10 min, plus 5 failed logins → 15 min lockout. Rate limits + login attempts use DynamoDB (`RateLimitsTable`, `LoginAttemptsTable`) for high write throughput. Fail-open if DynamoDB unavailable; gateway also throttles `POST /admin/login` bursts. Returns `429 Retry-After`.
+- **`sam deploy` is re-runnable.** Schema changes use Alembic migrations (`alembic/versions/`). Run `uv run alembic upgrade head` after deploy to apply.
 
 ---
 
@@ -316,14 +321,12 @@ git filter-repo --path core-backend/.env --invert-paths  # purge history, force-
 
 ### Which admin email is active?
 
-`.env`/SSM only used at `POST /admin/auth/init`; login checks DynamoDB:
+`.env`/SSM only used at `POST /admin/auth/init`; login checks the database:
 
 ```bash
 # Local
-aws dynamodb get-item --endpoint-url http://localhost:8001 --table-name ProfileTable \
-  --key '{"PK": {"S": "ADMIN#CREDENTIALS"}, "SK": {"S": "METADATA"}}' \
-  --projection-expression "email, updated_at" --region ap-south-1
-# Prod: omit --endpoint-url
+sqlite3 core-backend/portfolio.db "SELECT email, updated_at FROM admin_credentials WHERE id=1;"
+# Prod — query D1 via REST API or use the admin panel
 ```
 
 ### Lost authenticator / backup codes
@@ -331,14 +334,73 @@ aws dynamodb get-item --endpoint-url http://localhost:8001 --table-name ProfileT
 TOTP is encrypted at rest and unrecoverable — reset:
 
 ```bash
-aws dynamodb delete-item --table-name ProfileTable --region ap-south-1 \
-  --key '{"PK": {"S": "ADMIN#CREDENTIALS"}, "SK": {"S": "METADATA"}}'
+# Local
+sqlite3 core-backend/portfolio.db "DELETE FROM admin_credentials WHERE id=1;"
 # Then re-init (step 4.2) — new totp_secret + backup codes, old sessions revoked
 ```
 
 ---
 
-## 8. Troubleshooting
+## 8. Migrating DynamoDB → D1
+
+If you're migrating from an existing DynamoDB-backed deployment to D1, use the migration script.
+
+### Prerequisites
+
+- Wrangler installed and authenticated (`npx wrangler whoami`)
+- D1 database created (`npx wrangler d1 create portfolio-db`)
+- `CLOUDFLARE_DATABASE_ID` set in `.env` and SSM
+
+### Run migration
+
+```bash
+cd core-backend
+
+# Dry run — see what will be migrated
+python3 scripts/migrate_prod_dynamo_to_d1.py --dry-run
+
+# Full migration
+python3 scripts/migrate_prod_dynamo_to_d1.py
+```
+
+**What it migrates:**
+- `BlogsTable` → `blogs`
+- `ProjectsTable` → `projects`
+- `ProfileTable (ADMIN#CREDENTIALS)` → `admin_credentials`
+- `SkillsTable` → `skills`
+- `BlogCommentsTable` → `comments` (skips orphaned comments whose `blog_id` doesn't exist in `BlogsTable`)
+
+**What it doesn't migrate:**
+- `rate_limits` — now lives in DynamoDB (`RateLimitsTable`), not D1
+- `login_attempts` — now lives in DynamoDB (`LoginAttemptsTable`), not D1
+- `bio` — seeded by `init_local_sql.sh` or manually
+
+### Migrate a single table
+
+```bash
+python3 scripts/migrate_prod_dynamo_to_d1.py --table blogs
+python3 scripts/migrate_prod_dynamo_to_d1.py --table projects,admin
+```
+
+### After migration
+
+1. Verify row counts:
+   ```bash
+   for t in blogs projects comments skills admin_credentials; do
+     echo -n "$t: "
+     npx wrangler d1 execute portfolio-db --remote --command "SELECT COUNT(*) as cnt FROM $t" | grep -o '"cnt": [0-9]*'
+   done
+   ```
+2. Redeploy Lambda so it picks up D1 credentials from SSM:
+   ```bash
+   cd core-backend && ./scripts/deploy.sh
+   ```
+
+> **Note:** DynamoDB tables are **not deleted** — `RateLimitsTable` and `LoginAttemptsTable` are still actively used for rate limiting and login lockout. The other tables (`BlogsTable`, `ProjectsTable`, etc.) remain as cold backup.
+
+---
+
+## 9. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
@@ -349,19 +411,19 @@ aws dynamodb delete-item --table-name ProfileTable --region ap-south-1 \
 | Admin login works locally, 401 in prod | Cross-site cookie — keep `SAMESITE=none` + `SECURE=true` (section 6) |
 | `ServerlessHttpApi` reserved ID warning | Harmless |
 | Changes not showing after deploy | `sam build` before `sam deploy` |
-| `docker: not found` / `aws: not found` locally | Install Docker + AWS CLI (section 1) |
 | Frontend blank / API 404 | `VITE_API_URL` empty in prod build — rebuild with it set (section 4.3) |
 | CORS error in browser console | `SITE_URL`/`VITE_SITE_URL`/`SiteUrl` mismatch — update all three + redeploy |
 
 ---
 
-## 9. Notes
+## 10. Notes
 
-- **Stack:** FastAPI · Mangum · Python 3.13 · Lambda + API Gateway (HTTP API) · DynamoDB (6 tables) · R2 · Cloudflare Pages.
+- **Stack:** FastAPI · Mangum · Python 3.13 · Lambda + API Gateway (HTTP API) · Cloudflare D1 (SQLite) · DynamoDB (rate limits) · R2 · Cloudflare Pages.
+- **Hybrid DB:** Content (blogs, projects, skills, bio, admin credentials) lives in **Cloudflare D1** (SQLite). High-contention write-heavy tables (rate limits, login attempts) live in **DynamoDB** for better concurrent write throughput.
 - **API docs:** `http://localhost:8000/docs` (local) or `$API_URL/docs`.
-- **Rate limiting:** per IP (app) + gateway throttling; `429` with `Retry-After`.
+- **Rate limiting:** per IP via DynamoDB (`RateLimitsTable`) + gateway throttling; `429` with `Retry-After`. Login lockout uses `LoginAttemptsTable`.
 - **Uploads:** max 10 MB, allow-list + magic-byte check (`app/api/admin/upload.py:20`), extensions `jpg/png/gif/webp/avif/ico/pdf/mp4/webm`.
-- **Ports:** API `8000`, local DynamoDB `8001`.
+- **Ports:** API `8000`.
 - **License:** MIT — see `LICENSE` (`Copyright (c) 2026 Kartik Nagare`). `frontend/package.json:4` + `core-backend/pyproject.toml:6` declare `MIT`.
 - **Security:** see `SECURITY.md` — report via `kartiknagare3165@gmail.com`, never commit `.env`.
 

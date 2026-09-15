@@ -27,6 +27,13 @@ dist-ssr/
 samconfig.toml
 aws-sam/
 
+# Wrangler / Cloudflare
+.wrangler/
+wrangler.toml
+wrangler.json
+wrangler.jsonc
+wrangler*.json
+
 # OS / Editor
 .DS_Store
 .vscode/
@@ -35,3 +42,5 @@ aws-sam/
 *.log
 npm-debug.log*
 *.db 
+core-backend/portfolio_dump.sql
+*.sql

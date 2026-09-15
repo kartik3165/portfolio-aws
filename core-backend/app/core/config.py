@@ -9,6 +9,11 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = "sqlite+aiosqlite:///./portfolio.db"
 
+    # DynamoDB (rate_limits + login_attempts)
+    DYNAMODB_ENDPOINT: str = ""
+    RATE_LIMIT_TABLE: str = "RateLimitsTable"
+    LOGIN_ATTEMPTS_TABLE: str = "LoginAttemptsTable"
+
     # Cloudflare D1 (production)
     CLOUDFLARE_ACCOUNT_ID: str = ""
     CLOUDFLARE_DATABASE_ID: str = ""
@@ -24,8 +29,6 @@ class Settings(BaseSettings):
     AUTH_COOKIE_SECURE: bool = True
     AUTH_COOKIE_SAMESITE: str = "strict"
 
-    # Optional Fernet key (32-byte urlsafe-base64). When set, the TOTP secret,
-    # pending TOTP secret, and backup-code material are encrypted at rest.
     TOTP_ENCRYPTION_KEY: str = ""
 
     # Admin Credentials
@@ -42,8 +45,6 @@ class Settings(BaseSettings):
     R2_SECRET_ACCESS_KEY: str = ""
     R2_BUCKET_NAME: str = ""
 
-    # SSM parameter names (only set in Lambda). Secret values are fetched at
-    # init time with a single ssm:GetParameters(WithDecryption=True) call.
     JWT_SECRET_PARAM: str = ""
     ADMIN_EMAIL_PARAM: str = ""
     ADMIN_PASSWORD_PARAM: str = ""

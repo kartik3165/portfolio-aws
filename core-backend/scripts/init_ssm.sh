@@ -86,6 +86,9 @@ ask "$PREFIX/R2_ACCESS_KEY_ID" "R2 access key ID" "" 1 1
 ask "$PREFIX/R2_SECRET_ACCESS_KEY" "R2 secret access key" "" 1 1
 ask "$PREFIX/R2_BUCKET_NAME" "R2 bucket name" "" 0 1
 ask "$PREFIX/R2_PUBLIC_BASE_URL" "R2 public base URL (https://...)" "" 0 1
+ask "$PREFIX/CLOUDFLARE_ACCOUNT_ID" "Cloudflare account ID (for D1)" "" 0 1
+ask "$PREFIX/CLOUDFLARE_DATABASE_ID" "D1 database ID" "" 0 1
+ask "$PREFIX/CLOUDFLARE_D1_TOKEN" "D1 API token" "" 1 1
 
 echo
 echo "All parameters ready. Keep the BOOTSTRAP_SECRET:"

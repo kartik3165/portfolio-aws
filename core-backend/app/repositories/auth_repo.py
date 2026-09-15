@@ -3,15 +3,17 @@ import re
 import secrets
 from datetime import datetime, timedelta
 
+import boto3
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
+from botocore.exceptions import ClientError
 from cryptography.fernet import Fernet
 from pyotp import TOTP, random_base32
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.db.models import AdminCredentials, LoginAttempts
+from app.db.models import AdminCredentials
 
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 15
@@ -26,9 +28,18 @@ _TOTP_RE = re.compile(r"^\d{6}$")
 
 
 class AuthRepo:
-    def __init__(self, session: AsyncSession):
+    def __init__(self, session: AsyncSession, dynamo_resource=None):
         self.session = session
         self.ph = PasswordHasher()
+        self._dynamo = dynamo_resource or self._make_dynamo()
+        self._login_table = self._dynamo.Table(settings.LOGIN_ATTEMPTS_TABLE)
+
+    @staticmethod
+    def _make_dynamo():
+        kwargs = {"region_name": settings.AWS_REGION}
+        if settings.DYNAMODB_ENDPOINT:
+            kwargs["endpoint_url"] = settings.DYNAMODB_ENDPOINT
+        return boto3.resource("dynamodb", **kwargs)
 
     @staticmethod
     def _fernet() -> Fernet | None:
@@ -231,65 +242,65 @@ class AuthRepo:
         )
         await self.session.execute(stmt)
 
-    # --- Login attempt lockout ---
-
     async def is_locked_out(self) -> bool:
-        stmt = select(LoginAttempts).where(LoginAttempts.id == 1)
-        result = await self.session.execute(stmt)
-        item = result.scalar_one_or_none()
-        
-        if not item:
+        try:
+            resp = self._login_table.get_item(Key={"PK": "LOGIN_ATTEMPTS"})
+            item = resp.get("Item")
+            if not item:
+                return False
+            locked_until = item.get("locked_until")
+            if not locked_until:
+                return False
+            return datetime.fromisoformat(locked_until) > datetime.now()
+        except ClientError:
             return False
-        locked_until = item.locked_until
-        if not locked_until:
-            return False
-        return datetime.fromisoformat(locked_until) > datetime.now()
 
     async def retry_after_seconds(self) -> int:
-        stmt = select(LoginAttempts).where(LoginAttempts.id == 1)
-        result = await self.session.execute(stmt)
-        item = result.scalar_one_or_none()
-        
-        if not item:
+        try:
+            resp = self._login_table.get_item(Key={"PK": "LOGIN_ATTEMPTS"})
+            item = resp.get("Item")
+            if not item:
+                return LOCKOUT_MINUTES * 60
+            locked_until = item.get("locked_until")
+            if not locked_until:
+                return 0
+            remaining = datetime.fromisoformat(locked_until) - datetime.now()
+            return max(0, int(remaining.total_seconds()))
+        except ClientError:
             return LOCKOUT_MINUTES * 60
-        locked_until = item.locked_until
-        if not locked_until:
-            return 0
-        remaining = datetime.fromisoformat(locked_until) - datetime.now()
-        return max(0, int(remaining.total_seconds()))
 
     async def record_failed_attempt(self) -> None:
         """Increment failure counter; lock the account after MAX_FAILED_ATTEMPTS"""
         now = datetime.now()
-        stmt = select(LoginAttempts).where(LoginAttempts.id == 1)
-        result = await self.session.execute(stmt)
-        item = result.scalar_one_or_none()
-        
-        if not item:
-            # Create new record
-            new_attempts = LoginAttempts(
-                id=1,
-                fail_count=1,
-                updated_at=now.isoformat(),
+        try:
+            resp = self._login_table.update_item(
+                Key={"PK": "LOGIN_ATTEMPTS"},
+                UpdateExpression="ADD fail_count :inc SET updated_at = :now",
+                ExpressionAttributeValues={":inc": 1, ":now": now.isoformat()},
+                ReturnValues="ALL_NEW",
             )
-            self.session.add(new_attempts)
-            await self.session.flush()
-            return
-        
-        new_fail_count = (item.fail_count or 0) + 1
-        stmt = update(LoginAttempts).where(LoginAttempts.id == 1).values(
-            fail_count=new_fail_count,
-            updated_at=now.isoformat(),
-        )
-        await self.session.execute(stmt)
-        
+            new_fail_count = int(resp["Attributes"]["fail_count"])
+        except ClientError:
+            # Item doesn't exist — create it
+            self._login_table.put_item(
+                Item={
+                    "PK": "LOGIN_ATTEMPTS",
+                    "fail_count": 1,
+                    "updated_at": now.isoformat(),
+                }
+            )
+            new_fail_count = 1
+
         if new_fail_count >= MAX_FAILED_ATTEMPTS:
             locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
-            stmt = update(LoginAttempts).where(LoginAttempts.id == 1).values(
-                locked_until=locked_until.isoformat(),
+            self._login_table.update_item(
+                Key={"PK": "LOGIN_ATTEMPTS"},
+                UpdateExpression="SET locked_until = :locked",
+                ExpressionAttributeValues={":locked": locked_until.isoformat()},
             )
-            await self.session.execute(stmt)
 
     async def clear_failed_attempts(self) -> None:
-        stmt = delete(LoginAttempts).where(LoginAttempts.id == 1)
-        await self.session.execute(stmt)
+        try:
+            self._login_table.delete_item(Key={"PK": "LOGIN_ATTEMPTS"})
+        except ClientError:
+            pass

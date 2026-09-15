@@ -1,32 +1,34 @@
 import time
 
-from sqlalchemy import delete, select, text
+import boto3
+from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
-from app.db.models import RateLimit
+from app.core.config import settings
 
 
 class RateLimitStore:
-    """Per-IP request counters backed by SQLite/D1 using fixed time windows.
+    """Per-IP request counters backed by DynamoDB using fixed time windows.
 
     Each (IP, rule, window) combination maps to one item whose sort key encodes
-    the current window, so an expired window never blocks a fresh one. Items are
-    purged periodically via cron (no native TTL in SQLite/D1).
+    the current window, so an expired window never blocks a fresh one.
     """
 
-    def __init__(self, session_factory=None) -> None:
-        self._session_factory = session_factory
-        self._enabled = True  # Always enabled if DB is available
+    def __init__(self, dynamo_resource=None) -> None:
+        self._dynamo = dynamo_resource or self._make_dynamo()
+        self._table = self._dynamo.Table(settings.RATE_LIMIT_TABLE)
+        self._enabled = True
+
+    @staticmethod
+    def _make_dynamo():
+        kwargs = {"region_name": settings.AWS_REGION}
+        if settings.DYNAMODB_ENDPOINT:
+            kwargs["endpoint_url"] = settings.DYNAMODB_ENDPOINT
+        return boto3.resource("dynamodb", **kwargs)
 
     @property
     def enabled(self) -> bool:
         return self._enabled
-
-    async def _get_session(self):
-        if self._session_factory:
-            return self._session_factory()
-        # Fallback - should not happen in normal operation
-        from app.db.database import get_session_factory
-        return get_session_factory()()
 
     async def increment(self, ip: str, rule_id: str, window_seconds: int) -> int:
         """Atomically increment the counter for the current window.
@@ -39,30 +41,39 @@ class RateLimitStore:
         sk = f"{rule_id}#{window_start}"
         expires_at = window_start + window_seconds
 
-        async with await self._get_session() as session:
-            stmt = text("""
-                INSERT INTO rate_limits (pk, sk, requests, expires_at)
-                VALUES (:pk, :sk, 1, :expires_at)
-                ON CONFLICT(pk, sk) DO UPDATE SET
-                    requests = requests + 1,
-                    expires_at = :expires_at
-            """)
-            await session.execute(stmt, {"pk": pk, "sk": sk, "expires_at": expires_at})
-
-            # Get the updated count
-            result = await session.execute(
-                select(RateLimit.requests).where(RateLimit.pk == pk, RateLimit.sk == sk)
+        try:
+            resp = self._table.update_item(
+                Key={"PK": pk, "SK": sk},
+                UpdateExpression="ADD requests :inc SET expires_at = :exp",
+                ExpressionAttributeValues={":inc": 1, ":exp": expires_at},
+                ReturnValues="ALL_NEW",
             )
-            count = result.scalar_one()
-
-            await session.commit()
-            return int(count)
+            return int(resp["Attributes"]["requests"])
+        except ClientError:
+            # Item doesn't exist yet — create it
+            self._table.put_item(
+                Item={
+                    "PK": pk,
+                    "SK": sk,
+                    "requests": 1,
+                    "expires_at": expires_at,
+                }
+            )
+            return 1
 
     async def cleanup_expired(self) -> int:
         """Remove expired rate limit entries. Call from cron job."""
         now = int(time.time())
-        async with await self._get_session() as session:
-            stmt = delete(RateLimit).where(RateLimit.expires_at < now)
-            result = await session.execute(stmt)
-            await session.commit()
-            return result.rowcount
+        removed = 0
+        try:
+            resp = self._table.scan()
+            items = resp.get("Items", [])
+            for item in items:
+                if int(item.get("expires_at", 0)) < now:
+                    self._table.delete_item(
+                        Key={"PK": item["PK"], "SK": item["SK"]}
+                    )
+                    removed += 1
+        except ClientError:
+            pass
+        return removed

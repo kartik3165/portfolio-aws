@@ -102,7 +102,8 @@ app.add_middleware(
 )
 
 session_factory = get_session_factory()
-app.add_middleware(RateLimitMiddleware, store=RateLimitStore(session_factory))
+
+app.add_middleware(RateLimitMiddleware, store=RateLimitStore())
 
 
 app.include_router(admin_blog, prefix="/admin")

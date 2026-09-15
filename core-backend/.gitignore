@@ -10,3 +10,16 @@ htmlcov
 *.pyc
 .aws-sam
 backend.egg-info/
+
+# Wrangler / Cloudflare
+.wrangler/
+wrangler.toml
+wrangler.json
+wrangler.jsonc
+
+# Local SQLite / migrations
+*.sql
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
