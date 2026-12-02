@@ -1,8 +1,11 @@
+import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { authRoutes } from "./auth";
 import { adminRoutes, publicRoutes } from "./content";
-import { ApiError, type AppEnv, allowedOrigins, clientIp } from "./http";
+import { ApiError, type AppEnv, type Env, allowedOrigins, clientIp } from "./http";
+import { mcpApp } from "./mcp";
+import { SCOPE, oauthRoutes } from "./oauth";
 
 const app = new Hono<AppEnv>();
 
@@ -45,6 +48,7 @@ const RATE_RULES: [prefix: string, limit: number, windowSec: number][] = [
   ["/admin/login/totp", 10, 60],
   ["/admin/login", 10, 60],
   ["/admin/auth/init", 5, 300],
+  ["/authorize", 10, 60],
   ["/public/comment/", 30, 600],
 ];
 
@@ -77,6 +81,7 @@ app.use("*", async (c, next) => {
 app.route("/admin", authRoutes);
 app.route("/admin", adminRoutes);
 app.route("/public", publicRoutes);
+app.route("/", oauthRoutes);
 
 app.notFound((c) => c.json({ detail: "Not Found" }, 404));
 
@@ -86,4 +91,31 @@ app.onError((err, c) => {
   return c.json({ detail: "Internal Server Error" }, 500);
 });
 
-export default app;
+// OAuth 2.1 for the MCP endpoint: /mcp needs a bearer token; discovery, /oauth/token and
+// /oauth/register are served by the library; everything else (incl. /authorize) goes to app.
+// The resource URL is the origin the request came in on (workers.dev, custom domain or
+// localhost), so no URL config; one provider per origin.
+const providers = new Map<string, OAuthProvider<Env>>();
+const providerFor = (origin: string) => {
+  let p = providers.get(origin);
+  if (!p) {
+    p = new OAuthProvider<Env>({
+      apiRoute: "/mcp",
+      apiHandler: mcpApp as unknown as ExportedHandler<Env> & { fetch: NonNullable<ExportedHandler<Env>["fetch"]> },
+      defaultHandler: app as unknown as ExportedHandler<Env>,
+      authorizeEndpoint: "/authorize",
+      tokenEndpoint: "/oauth/token",
+      clientRegistrationEndpoint: "/oauth/register",
+      clientIdMetadataDocumentEnabled: true,
+      scopesSupported: [SCOPE, "offline_access"],
+      resourceMetadata: { resource: `${origin}/mcp`, resource_name: "Portfolio admin" },
+    });
+    providers.set(origin, p);
+  }
+  return p;
+};
+
+export { app };
+export default {
+  fetch: (req: Request, env: Env, ctx: ExecutionContext) => providerFor(new URL(req.url).origin).fetch(req, env, ctx),
+} satisfies ExportedHandler<Env>;

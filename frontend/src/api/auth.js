@@ -99,4 +99,19 @@ export const regenerateBackupCodes = async () => {
     return handleResponse(response);
 };
 
+/**
+ * Apps connected to the MCP endpoint (claude.ai, Claude Code, ...)
+ * @returns {Promise<{id: string, client: string, created_at: number, expires_at: number|null}[]>}
+ */
+export const listMcpGrants = async () => {
+    const response = await client.get('/admin/mcp/grants');
+    return handleResponse(response);
+};
+
+/** Revoke a connected app's access (its tokens stop working immediately) */
+export const revokeMcpGrant = async (grantId) => {
+    const response = await client.delete(`/admin/mcp/grants/${encodeURIComponent(grantId)}`);
+    return handleResponse(response);
+};
+
 export default client;

@@ -12,6 +12,7 @@
     "migrate:dynamo": "node scripts/migrate-dynamo.mjs"
   },
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.4.0",
     "hono": "^4.13.23",
     "zod": "^4.6.7"
   },

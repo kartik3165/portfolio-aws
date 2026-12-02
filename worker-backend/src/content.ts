@@ -90,8 +90,8 @@ const blogShape = {
   tags: strs,
   content: str.max(200_000),
 };
-const BlogCreate = z.object({ ...blogShape, is_draft: z.boolean().default(false), gallery: strs.default([]), tags: strs.default([]) });
-const BlogUpdate = loose(blogShape);
+export const BlogCreate = z.object({ ...blogShape, is_draft: z.boolean().default(false), gallery: strs.default([]), tags: strs.default([]) });
+export const BlogUpdate = loose(blogShape);
 
 const blogCols = (b: Row): Row => ({
   ...b,
@@ -109,6 +109,12 @@ publicRoutes.get("/blog/:slug", async (c) => {
 });
 
 adminRoutes.get("/blog", requireAdmin, async (c) => c.json(await listBlogs(c.env, true)));
+
+adminRoutes.get("/blog/:id", requireAdmin, async (c) => {
+  const blog = await getBlog(c.env, c.req.param("id"), false); // id or slug, drafts included
+  if (!blog) throw new ApiError(404, "Blog not found");
+  return c.json(blog);
+});
 
 adminRoutes.post("/blog", requireAdmin, async (c) => {
   const b = await parseBody(c, BlogCreate);
@@ -219,8 +225,8 @@ const projectShape = {
   coverImage: str, color: str, github: str, live: str, document: str, features: strs, screenshots: strs,
   is_draft: z.boolean(),
 };
-const ProjectCreate = z.object({ ...projectShape, architectureMermaid: str.nullish(), is_draft: z.boolean().default(false) });
-const ProjectUpdate = loose(projectShape);
+export const ProjectCreate = z.object({ ...projectShape, architectureMermaid: str.nullish(), is_draft: z.boolean().default(false) });
+export const ProjectUpdate = loose(projectShape);
 
 publicRoutes.get("/projects", async (c) => c.json((await listProjects(c.env, false)).map((p) => omit(p, "is_draft"))));
 
@@ -231,6 +237,12 @@ publicRoutes.get("/projects/:slug", async (c) => {
 });
 
 adminRoutes.get("/projects", requireAdmin, async (c) => c.json(await listProjects(c.env, true)));
+
+adminRoutes.get("/projects/:id", requireAdmin, async (c) => {
+  const p = await getProject(c.env, c.req.param("id"), false); // id or slug, drafts included
+  if (!p) throw new ApiError(404, "Project not found");
+  return c.json(p);
+});
 
 adminRoutes.post("/projects", requireAdmin, async (c) => {
   const p = await parseBody(c, ProjectCreate);
@@ -330,17 +342,20 @@ function profileCollection(table: string, path: string, listKey: string, label: 
   });
 }
 
-profileCollection("experiences", "experience", "experience", "Experience",
-  { role: str, company: str, period: str, location: str, description: strs });
-profileCollection("research_papers", "research_papers", "research_papers", "Research Paper",
-  { title: str, publication: str, description: str, tags: strs, link: str });
-profileCollection("achievements", "achievements", "achievements", "Achievement",
-  { title: str, description: str });
+/** path -> fields; path is also the list key in the GET response. */
+export const PROFILE_SHAPES = {
+  experience: { role: str, company: str, period: str, location: str, description: strs },
+  research_papers: { title: str, publication: str, description: str, tags: strs, link: str },
+  achievements: { title: str, description: str },
+};
+profileCollection("experiences", "experience", "experience", "Experience", PROFILE_SHAPES.experience);
+profileCollection("research_papers", "research_papers", "research_papers", "Research Paper", PROFILE_SHAPES.research_papers);
+profileCollection("achievements", "achievements", "achievements", "Achievement", PROFILE_SHAPES.achievements);
 
 // ---------- bio (singleton row) ----------
 const getBio = async (env: Env): Promise<Row> => parseJson((await first(env, "SELECT data FROM bio WHERE id = 1"))?.data, {});
 
-const BioUpdate = z.object({
+export const BioUpdate = z.object({
   summary: str, highlights: strs, about_intro: str, story: str,
   hero_image: str.nullish().default(null), about_image: str.nullish().default(null),
 });

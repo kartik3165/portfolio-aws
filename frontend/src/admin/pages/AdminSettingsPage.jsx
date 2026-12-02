@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import QRCode from 'qrcode';
-import { getCurrentAdmin, rotateTOTP, confirmTOTP, regenerateBackupCodes } from '../../api/auth';
+import { getCurrentAdmin, rotateTOTP, confirmTOTP, regenerateBackupCodes, listMcpGrants, revokeMcpGrant } from '../../api/auth';
 
 const AdminSettingsPage = () => {
     const [currentEmail, setCurrentEmail] = useState('');
@@ -23,6 +23,36 @@ const AdminSettingsPage = () => {
     const [recoveryLoading, setRecoveryLoading] = useState(false);
     const [recoveryRevealed, setRecoveryRevealed] = useState(false);
 
+    // Connected AI apps (MCP OAuth grants)
+    const [grants, setGrants] = useState([]);
+    const [grantsLoading, setGrantsLoading] = useState(false);
+
+    const fetchGrants = async () => {
+        setGrantsLoading(true);
+        try {
+            setGrants(await listMcpGrants());
+        } catch (err) {
+            setError(err.response?.data?.detail || 'Failed to load connected apps.');
+        } finally {
+            setGrantsLoading(false);
+        }
+    };
+
+    const handleRevoke = async (grant) => {
+        if (!window.confirm(`Revoke access for "${grant.client}"? It will need to sign in again.`)) return;
+        setError('');
+        setSuccess('');
+        try {
+            await revokeMcpGrant(grant.id);
+            setGrants((gs) => gs.filter((g) => g.id !== grant.id));
+            setSuccess(`Access revoked for ${grant.client}.`);
+        } catch (err) {
+            setError(err.response?.data?.detail || 'Failed to revoke access.');
+        }
+    };
+
+    const formatDate = (secs) => new Date(secs * 1000).toLocaleDateString();
+
     const fetchCurrentEmail = async () => {
         setFetching(true);
         try {
@@ -39,6 +69,7 @@ const AdminSettingsPage = () => {
 
     useEffect(() => {
         fetchCurrentEmail();
+        fetchGrants();
     }, []);
 
     const handleStartRotation = async (e) => {
@@ -251,6 +282,43 @@ const AdminSettingsPage = () => {
                                         </div>
                                     </form>
                                 </div>
+                            )}
+                        </div>
+
+                        {/* Connected AI apps */}
+                        <div className="mt-8 border-t border-gray-200 pt-6">
+                            <h4 className="text-md font-semibold text-gray-900 mb-2">
+                                Connected AI Apps (MCP)
+                            </h4>
+                            <p className="text-sm text-gray-500 mb-4">
+                                Apps like claude.ai and Claude Code that you signed in to the MCP endpoint.
+                                They can manage drafts and content but cannot publish. Revoking stops access immediately.
+                            </p>
+
+                            {grantsLoading ? (
+                                <p className="text-sm text-gray-500">Loading...</p>
+                            ) : grants.length === 0 ? (
+                                <p className="text-sm text-gray-500">No connected apps.</p>
+                            ) : (
+                                <ul className="divide-y divide-gray-200 border border-gray-200 rounded-md max-w-xl">
+                                    {grants.map((g) => (
+                                        <li key={g.id} className="flex items-center justify-between px-4 py-3">
+                                            <div>
+                                                <p className="text-sm font-medium text-gray-900">{g.client}</p>
+                                                <p className="text-xs text-gray-500">
+                                                    Connected {formatDate(g.created_at)}
+                                                    {g.expires_at ? ` · expires ${formatDate(g.expires_at)}` : ''}
+                                                </p>
+                                            </div>
+                                            <button
+                                                onClick={() => handleRevoke(g)}
+                                                className="inline-flex justify-center py-1.5 px-3 border border-red-300 text-sm font-medium rounded-md text-red-700 bg-white hover:bg-red-50"
+                                            >
+                                                Revoke
+                                            </button>
+                                        </li>
+                                    ))}
+                                </ul>
                             )}
                         </div>
 

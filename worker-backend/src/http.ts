@@ -1,3 +1,4 @@
+import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
@@ -17,6 +18,8 @@ export type Env = {
   ADMIN_PASSWORD?: string;
   BOOTSTRAP_SECRET?: string;
   TOTP_ENCRYPTION_KEY?: string;
+  OAUTH_KV: KVNamespace;
+  OAUTH_PROVIDER: OAuthHelpers; // injected by OAuthProvider
 };
 
 export type AppEnv = { Bindings: Env; Variables: { email: string } };

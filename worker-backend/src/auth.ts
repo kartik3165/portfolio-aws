@@ -159,6 +159,50 @@ let dummyHash: Promise<string> | undefined;
 const burnPasswordCheck = async (pw: string) =>
   verifyPassword(await (dummyHash ??= hashPassword("dummy-password-for-timing-equality")), pw);
 
+async function verifyMfa(env: Env, creds: Creds, code: string, ip: string) {
+  let mfaOk: boolean;
+  if (/^\d+$/.test(code)) {
+    const step = await totpStep(creds.totp_secret, code);
+    if (step !== null && !(await claimTotpStep(env, step))) {
+      await recordFailure(env, ip); // still counts: a replay is what the guard stops
+      throw new ApiError(401, "This code was already used. Wait for the next code in your authenticator app.");
+    }
+    mfaOk = step !== null;
+  } else {
+    mfaOk = await consumeBackupCode(env, creds, code); // single-use recovery code
+  }
+  if (!mfaOk) {
+    await recordFailure(env, ip);
+    throw new ApiError(401, "Invalid TOTP or backup code");
+  }
+  await clearFailures(env, ip);
+}
+
+/** Password + TOTP in one step (OAuth login page). Same lockout as /login. Returns the admin email. */
+export async function verifyAdminLogin(env: Env, ip: string, email: string, password: string, code: string) {
+  await checkLockout(env, ip);
+  const creds = await getCreds(env);
+  if (!creds || creds.email !== email.toLowerCase().trim()) {
+    await burnPasswordCheck(password);
+    throw new ApiError(401, "Invalid email or password");
+  }
+  if (!(await verifyPassword(creds.password_hash, password))) {
+    await recordFailure(env, ip);
+    throw new ApiError(401, "Invalid email or password");
+  }
+  if (!creds.totp_secret) throw new ApiError(500, "TOTP is not configured");
+  if (!/^[0-9A-Z]{6,8}$/.test(code)) {
+    await recordFailure(env, ip);
+    throw new ApiError(401, "Invalid TOTP or backup code");
+  }
+  await verifyMfa(env, creds, code, ip);
+  return creds.email;
+}
+
+/** Short-lived access cookie value so MCP tools can call the admin routes in-process. */
+export const mintAccessToken = async (env: Env, email: string) =>
+  (await issueToken(env, "access", 60, { sub: email })).token;
+
 // ---------- routes (mounted at /admin) ----------
 export const authRoutes = new Hono<AppEnv>();
 
@@ -237,19 +281,7 @@ authRoutes.post("/login/totp", async (c) => {
     throw new ApiError(500, "TOTP is not configured. Contact support to re-initialize.");
   }
 
-  const code = body.totp_code;
-  let mfaOk: boolean;
-  if (/^\d+$/.test(code)) {
-    const step = await totpStep(creds.totp_secret, code);
-    mfaOk = step !== null && (await claimTotpStep(c.env, step));
-  } else {
-    mfaOk = await consumeBackupCode(c.env, creds, code); // single-use recovery code
-  }
-  if (!mfaOk) {
-    await recordFailure(c.env, ip);
-    throw new ApiError(401, "Invalid TOTP or backup code");
-  }
-  await clearFailures(c.env, ip);
+  await verifyMfa(c.env, creds, body.totp_code, ip);
 
   const access = await issueToken(c.env, "access", ACCESS_TTL, { sub: creds.email });
   const refresh = await issueToken(c.env, "refresh", REFRESH_TTL, { sub: creds.email, ver: creds.token_version });
