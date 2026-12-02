@@ -32,8 +32,9 @@ export function uuid7(): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-// --- Passwords: PBKDF2-SHA256 (Workers caps iterations at 100k) ---
-const PBKDF2_ITER = 100_000;
+// --- Passwords: PBKDF2-SHA256. Iteration count is stored per hash, so changing it needs /admin/auth/init again ---
+// ponytail: 25k keeps login inside Workers CPU limits; TOTP + per-IP lockout cover brute force
+const PBKDF2_ITER = 25_000;
 
 async function pbkdf2(password: string, salt: Uint8Array, iter: number): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);

@@ -93,7 +93,7 @@ const blogShape = {
 const BlogCreate = z.object({ ...blogShape, is_draft: z.boolean().default(false), gallery: strs.default([]), tags: strs.default([]) });
 const BlogUpdate = loose(blogShape);
 
-const blogCols = (b: Row) => ({
+const blogCols = (b: Row): Row => ({
   ...b,
   ...(b.gallery !== undefined && { gallery: JSON.stringify(b.gallery) }),
   ...(b.tags !== undefined && { tags: JSON.stringify(b.tags) }),
@@ -396,9 +396,9 @@ export function matchesMagic(head: Uint8Array, ext: string): boolean {
 
 adminRoutes.post("/upload/upload-file", requireAdmin, async (c) => {
   const form = await c.req.formData().catch(() => null);
-  const file = form?.get("file");
+  const file = form?.get("file") as unknown as File | string | null | undefined;
   const folder = form?.get("folder");
-  if (!(file instanceof File) || typeof folder !== "string") throw new ApiError(422, "file and folder are required");
+  if (!file || typeof file === "string" || typeof folder !== "string") throw new ApiError(422, "file and folder are required");
 
   const ext = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "";
   if (!ext) throw new ApiError(400, "File must have an extension");
