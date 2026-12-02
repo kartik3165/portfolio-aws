@@ -1,0 +1,9 @@
+JWT_SECRET=change-me-to-a-long-random-string
+ADMIN_EMAIL=admin@example.com
+ADMIN_PASSWORD=change-me-please
+BOOTSTRAP_SECRET=change-me-before-deploy
+# AES-256-GCM key for TOTP secrets at rest: openssl rand -base64 32
+TOTP_ENCRYPTION_KEY=
+# Local http dev: cookies must not be Secure/None
+AUTH_COOKIE_SECURE=false
+AUTH_COOKIE_SAMESITE=Lax

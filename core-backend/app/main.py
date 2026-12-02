@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.admin.auth import router as admin_auth
@@ -70,28 +71,57 @@ app.add_middleware(SecurityHeadersMiddleware)
 def _allowed_origins() -> list[str]:
     site = (settings.SITE_URL or "https://example.com").rstrip("/")
     host = site.replace("https://", "").replace("http://", "")
+    # Credentialed origins: only hosts we control. Local dev origins
+    # (http://localhost:5173 etc.) come from ALLOWED_ORIGINS in .env.
     origins = {
-        "http://localhost:5173",
-        "http://localhost:5174",
         site,
         f"https://www.{host}",
         f"https://admin.{host}",
         f"https://www.admin.{host}",
-        "https://example.pages.dev",
         "https://portfolio-frontend-admin.pages.dev",
     }
-    extra = getattr(settings, "ALLOWED_ORIGINS", "") if hasattr(settings, "ALLOWED_ORIGINS") else ""
-    import os
-    raw = os.getenv("ALLOWED_ORIGINS") or extra or ""
-    if raw:
-        for o in raw.split(","):
-            o = o.strip()
-            if o:
-                origins.add(o)
+    for o in (settings.ALLOWED_ORIGINS or "").split(","):
+        o = o.strip().rstrip("/")
+        if o:
+            origins.add(o)
     return sorted(origins)
 
 
 ALLOWED_ORIGINS = _allowed_origins()
+
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+class OriginCheckMiddleware:
+    """CSRF guard for cookie-authenticated admin routes.
+
+    Auth cookies are SameSite=None in production, so a foreign site can make the
+    browser send them on "simple" requests (bodyless or multipart POSTs) that
+    skip the CORS preflight. Browsers always send Origin on such cross-origin
+    requests, so reject any unsafe /admin request from an origin not allowed.
+    Requests without Origin (curl, server-side tools) carry no ambient browser
+    cookies and are let through.
+    """
+
+    def __init__(self, app: ASGIApp, allowed: list[str]) -> None:
+        self.app = app
+        self.allowed = set(allowed)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope["method"] in _UNSAFE_METHODS
+            and scope["path"].startswith("/admin")
+        ):
+            origin = dict(scope["headers"]).get(b"origin")
+            if origin is not None and origin.decode("latin-1") not in self.allowed:
+                response = JSONResponse(status_code=403, content={"detail": "Origin not allowed"})
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(OriginCheckMiddleware, allowed=ALLOWED_ORIGINS)
 
 app.add_middleware(
     CORSMiddleware,

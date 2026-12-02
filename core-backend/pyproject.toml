@@ -43,3 +43,7 @@ addopts = "--cov=app --cov-report=term-missing --cov-fail-under=100"
 where = ["."]
 include = ["app*"]
 exclude = ["alembic*", "tests*", "scripts*"]
+[tool.coverage.run]
+# SQLAlchemy's async engine runs ORM code on greenlets; without this,
+# lines executed after a DB await are reported as missed.
+concurrency = ["greenlet", "thread"]

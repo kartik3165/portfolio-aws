@@ -1,6 +1,3 @@
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
-
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -29,20 +26,6 @@ def get_session_factory() -> sessionmaker:
             get_engine(), class_=AsyncSession, expire_on_commit=False
         )
     return _session_factory
-
-
-@asynccontextmanager
-async def get_session() -> AsyncGenerator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
-        finally:
-            await session.close()
 
 
 async def init_db() -> None:

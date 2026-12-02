@@ -12,7 +12,7 @@ def test_local_mode_does_not_call_ssm():
 
 
 def test_loads_and_mirrors_secrets():
-    s = config.Settings()
+    s = config.Settings(TOTP_ENCRYPTION_KEY="")
     s.JWT_SECRET_PARAM = "/portfolio/JWT_SECRET"
     s.ADMIN_EMAIL_PARAM = "/portfolio/ADMIN_EMAIL"
     mock_ssm = MagicMock()

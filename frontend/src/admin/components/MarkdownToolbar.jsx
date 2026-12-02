@@ -15,6 +15,7 @@ const SNIPPETS = {
     code: '`inline code`',
     codeblock: '```javascript\n// Code block\nconsole.log("Hello");\n```',
     codeblockLn: '```javascript ln\n// Code block with line numbers\nfor (let i = 0; i < 10; i++) {\n    console.log(i);\n}\n```',
+    mermaid: '```mermaid\ngraph TD\n    A[Start] --> B{Decision}\n    B -->|Yes| C[OK]\n    B -->|No| D[Cancel]\n```',
     calloutNote: '> [!NOTE]\n> Useful information that users should know.\n',
     calloutTip: '> [!TIP]\n> Helpful advice for going further.\n',
     calloutWarning: '> [!WARNING]\n> Something that needs urgent attention.\n',
@@ -84,6 +85,18 @@ greet("World")
 
 ---
 
+## Mermaid Diagram
+
+\`\`\`mermaid
+graph TD
+    A[Start] --> B{Is it working?}
+    B -->|Yes| C[Great!]
+    B -->|No| D[Debug]
+    D --> B
+\`\`\`
+
+---
+
 ## Tables
 
 | Header 1 | Header 2 |
@@ -132,6 +145,7 @@ const MarkdownToolbar = () => {
             <ToolButton label="Code" snippetKey="code" title="Inline Code" />
             <ToolButton label="{ }" snippetKey="codeblock" title="Code Block" />
             <ToolButton label="{ }+n" snippetKey="codeblockLn" title="Code Block with Line Numbers" />
+            <ToolButton label="Mermaid" snippetKey="mermaid" title="Mermaid Diagram" />
             <ToolButton label="---" snippetKey="hr" title="Horizontal Rule" />
             <div className="w-px bg-gray-300 mx-1"></div>
             <ToolButton label="Note" snippetKey="calloutNote" title="Note Callout" />

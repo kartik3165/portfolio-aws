@@ -60,7 +60,6 @@ Resources:
           - https://www.example.com
           - https://admin.example.com
           - https://www.admin.example.com
-          - https://example.pages.dev
           - https://portfolio-frontend-admin.pages.dev
         AllowMethods:
           - GET

@@ -1,8 +1,6 @@
 import time
 
 import boto3
-from boto3.dynamodb.conditions import Key
-from botocore.exceptions import ClientError
 
 from app.core.config import settings
 
@@ -33,7 +31,7 @@ class RateLimitStore:
     async def increment(self, ip: str, rule_id: str, window_seconds: int) -> int:
         """Atomically increment the counter for the current window.
 
-        Returns the new count. Creates the item on first hit in the window.
+        Returns the new count.
         """
         now = int(time.time())
         window_start = now // window_seconds * window_seconds
@@ -41,39 +39,12 @@ class RateLimitStore:
         sk = f"{rule_id}#{window_start}"
         expires_at = window_start + window_seconds
 
-        try:
-            resp = self._table.update_item(
-                Key={"PK": pk, "SK": sk},
-                UpdateExpression="ADD requests :inc SET expires_at = :exp",
-                ExpressionAttributeValues={":inc": 1, ":exp": expires_at},
-                ReturnValues="ALL_NEW",
-            )
-            return int(resp["Attributes"]["requests"])
-        except ClientError:
-            # Item doesn't exist yet — create it
-            self._table.put_item(
-                Item={
-                    "PK": pk,
-                    "SK": sk,
-                    "requests": 1,
-                    "expires_at": expires_at,
-                }
-            )
-            return 1
-
-    async def cleanup_expired(self) -> int:
-        """Remove expired rate limit entries. Call from cron job."""
-        now = int(time.time())
-        removed = 0
-        try:
-            resp = self._table.scan()
-            items = resp.get("Items", [])
-            for item in items:
-                if int(item.get("expires_at", 0)) < now:
-                    self._table.delete_item(
-                        Key={"PK": item["PK"], "SK": item["SK"]}
-                    )
-                    removed += 1
-        except ClientError:
-            pass
-        return removed
+        # ADD creates the item on first hit; errors propagate (the middleware
+        # fails open) instead of silently resetting the counter.
+        resp = self._table.update_item(
+            Key={"PK": pk, "SK": sk},
+            UpdateExpression="ADD requests :inc SET expires_at = :exp",
+            ExpressionAttributeValues={":inc": 1, ":exp": expires_at},
+            ReturnValues="ALL_NEW",
+        )
+        return int(resp["Attributes"]["requests"])

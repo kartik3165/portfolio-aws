@@ -3,7 +3,6 @@ import re
 import secrets
 from datetime import datetime, timedelta
 
-import boto3
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from botocore.exceptions import ClientError
@@ -28,18 +27,10 @@ _TOTP_RE = re.compile(r"^\d{6}$")
 
 
 class AuthRepo:
-    def __init__(self, session: AsyncSession, dynamo_resource=None):
+    def __init__(self, session: AsyncSession, dynamo_resource):
         self.session = session
         self.ph = PasswordHasher()
-        self._dynamo = dynamo_resource or self._make_dynamo()
-        self._login_table = self._dynamo.Table(settings.LOGIN_ATTEMPTS_TABLE)
-
-    @staticmethod
-    def _make_dynamo():
-        kwargs = {"region_name": settings.AWS_REGION}
-        if settings.DYNAMODB_ENDPOINT:
-            kwargs["endpoint_url"] = settings.DYNAMODB_ENDPOINT
-        return boto3.resource("dynamodb", **kwargs)
+        self._login_table = dynamo_resource.Table(settings.LOGIN_ATTEMPTS_TABLE)
 
     @staticmethod
     def _fernet() -> Fernet | None:
@@ -143,9 +134,38 @@ class AuthRepo:
 
     def verify_totp(self, secret: str, code: str, valid_window: int = 1) -> bool:
         """Verify a TOTP code, tolerating +/- valid_window time steps"""
+        return self.totp_step(secret, code, valid_window) is not None
+
+    @staticmethod
+    def totp_step(secret: str, code: str, valid_window: int = 1) -> int | None:
+        """Return the time-step counter a valid code belongs to, or None"""
         if not secret or not code:
-            return False
-        return TOTP(secret).verify(code, valid_window=valid_window)
+            return None
+        totp = TOTP(secret)
+        now = datetime.now()
+        for offset in range(-valid_window, valid_window + 1):
+            for_time = now + timedelta(seconds=offset * totp.interval)
+            if totp.verify(code, for_time=for_time):
+                return totp.timecode(for_time)
+        return None
+
+    async def claim_totp_step(self, step: int) -> bool:
+        """Atomically record step as used; False if it (or a later one) was already used.
+
+        Blocks replay of a TOTP code inside its validity window.
+        """
+        try:
+            self._login_table.update_item(
+                Key={"PK": "TOTP_LAST_STEP"},
+                UpdateExpression="SET last_step = :s",
+                ConditionExpression="attribute_not_exists(last_step) OR last_step < :s",
+                ExpressionAttributeValues={":s": step},
+            )
+            return True
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return False
+            raise
 
     def generate_totp_secret(self) -> str:
         """Generate a new TOTP secret"""
@@ -242,9 +262,14 @@ class AuthRepo:
         )
         await self.session.execute(stmt)
 
-    async def is_locked_out(self) -> bool:
+    @staticmethod
+    def _attempts_key(ip: str) -> dict:
+        # Per-IP so a remote caller cannot lock the admin out from every network
+        return {"PK": f"LOGIN_ATTEMPTS#{ip}"}
+
+    async def is_locked_out(self, ip: str) -> bool:
         try:
-            resp = self._login_table.get_item(Key={"PK": "LOGIN_ATTEMPTS"})
+            resp = self._login_table.get_item(Key=self._attempts_key(ip))
             item = resp.get("Item")
             if not item:
                 return False
@@ -255,9 +280,9 @@ class AuthRepo:
         except ClientError:
             return False
 
-    async def retry_after_seconds(self) -> int:
+    async def retry_after_seconds(self, ip: str) -> int:
         try:
-            resp = self._login_table.get_item(Key={"PK": "LOGIN_ATTEMPTS"})
+            resp = self._login_table.get_item(Key=self._attempts_key(ip))
             item = resp.get("Item")
             if not item:
                 return LOCKOUT_MINUTES * 60
@@ -269,38 +294,29 @@ class AuthRepo:
         except ClientError:
             return LOCKOUT_MINUTES * 60
 
-    async def record_failed_attempt(self) -> None:
+    async def record_failed_attempt(self, ip: str) -> None:
         """Increment failure counter; lock the account after MAX_FAILED_ATTEMPTS"""
         now = datetime.now()
-        try:
-            resp = self._login_table.update_item(
-                Key={"PK": "LOGIN_ATTEMPTS"},
-                UpdateExpression="ADD fail_count :inc SET updated_at = :now",
-                ExpressionAttributeValues={":inc": 1, ":now": now.isoformat()},
-                ReturnValues="ALL_NEW",
-            )
-            new_fail_count = int(resp["Attributes"]["fail_count"])
-        except ClientError:
-            # Item doesn't exist — create it
-            self._login_table.put_item(
-                Item={
-                    "PK": "LOGIN_ATTEMPTS",
-                    "fail_count": 1,
-                    "updated_at": now.isoformat(),
-                }
-            )
-            new_fail_count = 1
+        # ADD creates the item on first failure. Errors propagate: falling back
+        # to a fresh count of 1 would let a throttled table reset the lockout.
+        resp = self._login_table.update_item(
+            Key=self._attempts_key(ip),
+            UpdateExpression="ADD fail_count :inc SET updated_at = :now",
+            ExpressionAttributeValues={":inc": 1, ":now": now.isoformat()},
+            ReturnValues="ALL_NEW",
+        )
+        new_fail_count = int(resp["Attributes"]["fail_count"])
 
         if new_fail_count >= MAX_FAILED_ATTEMPTS:
             locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
             self._login_table.update_item(
-                Key={"PK": "LOGIN_ATTEMPTS"},
+                Key=self._attempts_key(ip),
                 UpdateExpression="SET locked_until = :locked",
                 ExpressionAttributeValues={":locked": locked_until.isoformat()},
             )
 
-    async def clear_failed_attempts(self) -> None:
+    async def clear_failed_attempts(self, ip: str) -> None:
         try:
-            self._login_table.delete_item(Key={"PK": "LOGIN_ATTEMPTS"})
+            self._login_table.delete_item(Key=self._attempts_key(ip))
         except ClientError:
             pass

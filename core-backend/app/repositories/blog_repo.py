@@ -143,11 +143,7 @@ class BlogRepo:
                     update_data[attr] = updates[field]
         
         stmt = update(Blog).where(Blog.id == real_id).values(**update_data)
-        result = await self.session.execute(stmt)
-        
-        if result.rowcount == 0:
-            return None
-        
+        await self.session.execute(stmt)
         await self.session.flush()
         
         return await self.get_blog(real_id, email)

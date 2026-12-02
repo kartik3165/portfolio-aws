@@ -2,6 +2,7 @@ import React, { createContext, use, useMemo, useRef, useState } from 'react';
 import { Check, Copy, FileCode2 } from 'lucide-react';
 import { MarkdownHooks } from 'react-markdown';
 import { remarkPlugins, rehypePlugins } from '../utils/markdownPlugins';
+import MermaidDiagram from './MermaidDiagram';
 
 const brutalBorder = "border-[3px] md:border-[4px] border-black";
 const brutalShadow = "shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] md:shadow-[8px_8px_0px_0px_rgba(0,0,0,1)]";
@@ -43,7 +44,7 @@ const CodeBlock = ({ language = '', children }) => {
                     {copied ? <Check size={15} className="text-green-400" /> : <Copy size={15} />}
                 </button>
             </div>
-            <div ref={preRef} className="overflow-x-auto p-4 text-sm leading-relaxed">
+            <div ref={preRef} className="overflow-x-auto p-4 text-sm leading-relaxed text-[#e6edf3] font-mono whitespace-pre">
                 {children}
             </div>
         </div>
@@ -199,6 +200,18 @@ const nodeText = (node) =>
         .map((c) => (c.type === 'text' ? c.value : c.type === 'element' ? nodeText(c) : ''))
         .join('');
 
+const extractText = (children) =>
+    React.Children.toArray(children)
+        .map((child) => {
+            if (typeof child === 'string') return child;
+            if (React.isValidElement(child)) {
+                if (child.props.children) return extractText(child.props.children);
+                if (child.props.textContent) return child.props.textContent;
+            }
+            return '';
+        })
+        .join('');
+
 const createMarkdownComponents = ({ onLightbox } = {}) => ({
     h1: (props) => <h1 className="scroll-mt-32 text-2xl md:text-4xl font-black uppercase mb-4 mt-8 leading-tight" {...props} />,
     h2: (props) => <h2 className="scroll-mt-32 text-xl md:text-3xl font-black uppercase mb-3 mt-8 border-b-2 border-black pb-1 inline-block pr-2" {...props} />,
@@ -217,11 +230,28 @@ const createMarkdownComponents = ({ onLightbox } = {}) => ({
     div: MarkdownDiv,
     figure: MarkdownFigure,
     figcaption: (props) => <PrettyCodeTitle {...props} />,
-    pre: ({ children, ...props }) => (
-        <BlockCodeContext.Provider value={true}>
-            <CodeBlock language={props['data-language']}>{children}</CodeBlock>
-        </BlockCodeContext.Provider>
-    ),
+    pre: ({ children, ...props }) => {
+        const language = props['data-language'];
+        if (language === 'mermaid') {
+            const text = extractText(children);
+            return (
+                <div className={`my-6 ${brutalBorder} ${brutalShadow} overflow-hidden bg-white`}>
+                    <div className="flex items-center gap-2 bg-black px-4 py-1.5 border-b border-white/20">
+                        <FileCode2 size={14} className="text-yellow-400 shrink-0" />
+                        <span className="text-white/90 font-mono text-xs uppercase tracking-widest">Mermaid</span>
+                    </div>
+                    <div className="p-4 overflow-x-auto">
+                        <MermaidDiagram chart={text} />
+                    </div>
+                </div>
+            );
+        }
+        return (
+            <BlockCodeContext.Provider value={true}>
+                <CodeBlock language={language}>{children}</CodeBlock>
+            </BlockCodeContext.Provider>
+        );
+    },
     code: ({ children, ...props }) => (
         <BlockCodeContext.Consumer>
             {(isBlock) =>

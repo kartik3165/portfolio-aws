@@ -15,12 +15,7 @@ class ProfileRepo:
     @staticmethod
     def _flatten(record: dict) -> dict:
         """Unwrap the JSON blob in 'data' into top-level keys."""
-        result = {"id": record["id"]}
-        data = record.get("data", {})
-        if isinstance(data, str):
-            data = json.loads(data)
-        result.update(data)
-        return result
+        return {"id": record["id"], **record.get("data", {})}
 
     # Experience
     async def list_experience(self):

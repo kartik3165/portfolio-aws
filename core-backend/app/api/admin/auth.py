@@ -1,11 +1,12 @@
 import asyncio
 import hmac
 
-from fastapi import APIRouter, Cookie, Depends, Header, HTTPException
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.api.deps import get_auth_repo
 from app.core.config import settings
+from app.middleware.rate_limit import _client_ip
 from app.core.security import (
     COOKIE_NAMES,
     TOTP_ISSUER,
@@ -46,12 +47,12 @@ def _set_auth_cookies(response: JSONResponse, access_token: str, refresh_token: 
         )
 
 
-async def _check_lockout(repo: AuthRepo) -> None:
-    if await repo.is_locked_out():
+async def _check_lockout(repo: AuthRepo, ip: str) -> None:
+    if await repo.is_locked_out(ip):
         raise HTTPException(
             status_code=429,
             detail="Too many failed login attempts. Try again later.",
-            headers={"Retry-After": str(await repo.retry_after_seconds())},
+            headers={"Retry-After": str(await repo.retry_after_seconds(ip))},
         )
 
 
@@ -94,10 +95,12 @@ async def init_admin_credentials(
 @router.post("/login", response_model=dict)
 async def admin_login(
     payload: AdminLoginRequest,
+    request: Request,
     repo: AuthRepo = Depends(get_auth_repo)
 ):
     """Login step 1: verify email + password, return a short-lived preauth token"""
-    await _check_lockout(repo)
+    ip = _client_ip(request.scope)
+    await _check_lockout(repo, ip)
 
     creds = await repo.get_credentials()
     if not creds:
@@ -113,7 +116,7 @@ async def admin_login(
         repo.verify_password, creds["password_hash"], payload.password
     )
     if not password_ok:
-        await repo.record_failed_attempt()
+        await repo.record_failed_attempt(ip)
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     preauth_token = create_preauth_token({"sub": creds["email"]})
@@ -127,10 +130,12 @@ async def admin_login(
 @router.post("/login/totp", response_model=dict)
 async def admin_login_with_totp(
     payload: PreauthLoginRequest,
+    request: Request,
     repo: AuthRepo = Depends(get_auth_repo)
 ):
     """Login step 2: verify TOTP against the preauth proof, issue session cookies"""
-    await _check_lockout(repo)
+    ip = _client_ip(request.scope)
+    await _check_lockout(repo, ip)
 
     try:
         preauth = verify_token(payload.preauth_token, "preauth")
@@ -152,20 +157,24 @@ async def admin_login_with_totp(
     code = payload.totp_code
     mfa_ok = False
     if code.isdigit():
-        mfa_ok = repo.verify_totp(totp_secret, code)
+        # Each time step is accepted once, so an observed code cannot be replayed
+        step = repo.totp_step(totp_secret, code)
+        mfa_ok = step is not None and await repo.claim_totp_step(step)
     else:
         # Recovery: a single-use backup code is accepted in place of the OTP
         mfa_ok = await repo.consume_backup_code(code)
 
     if not mfa_ok:
-        await repo.record_failed_attempt()
+        await repo.record_failed_attempt(ip)
         raise HTTPException(status_code=401, detail="Invalid TOTP or backup code")
 
-    await repo.clear_failed_attempts()
+    await repo.clear_failed_attempts(ip)
 
     token_version = creds.get("token_version", 0)
     access_token = create_access_token({"sub": creds["email"]})
     refresh_token = create_refresh_token({"sub": creds["email"], "ver": token_version})
+    # Track this session's refresh token so its first refresh isn't flagged as reuse
+    await repo.set_last_refresh_jti(creds["email"], verify_token(refresh_token, "refresh")["jti"])
 
     response = JSONResponse(content={"message": "Login successful", "email": creds["email"]})
     _set_auth_cookies(response, access_token, refresh_token)

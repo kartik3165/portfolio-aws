@@ -57,8 +57,3 @@ async def get_profile_repo(session: AsyncSession = Depends(get_session)):
 async def get_auth_repo(session: AsyncSession = Depends(get_session)):
     from app.repositories.auth_repo import AuthRepo
     return AuthRepo(session, dynamo_resource=get_dynamo())
-
-
-def get_rate_limit_store():
-    from app.repositories.rate_limit_repo import RateLimitStore
-    return RateLimitStore(dynamo_resource=get_dynamo())
