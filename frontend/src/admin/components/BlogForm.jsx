@@ -1,130 +1,280 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useDeferredValue } from 'react';
 import MarkdownRenderer from '../../components/MarkdownRenderer';
 import MarkdownToolbar from './MarkdownToolbar';
 import { addBlog, updateBlog } from '../../api/blog';
-import { getPresignedUrl, uploadFileToUrl } from '../../api/upload';
 import { compressImage } from '../utils/image';
 import { uploadFile } from '../../api/upload';
 import { slugify } from '../utils/string';
 
+const WORDS_PER_MINUTE = 200;
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const imageFrom = (files) => [...(files || [])].find(f => f.type.startsWith('image/'));
+
+const Spinner = ({ className = 'h-6 w-6' }) => (
+    <svg className={`animate-spin text-indigo-600 ${className}`} xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 0115.373 0H12v4.291c2.16 0 4.12.86 5.6 2.291l-1.6 1.71z"></path>
+    </svg>
+);
+
+// BlogPage remounts this form for every edit, so initial state is computed once.
+const toFormData = (blog) => ({
+    slug: '',
+    title: '',
+    excerpt: '',
+    author: '',
+    date: new Date().toISOString().split('T')[0],
+    readtime: '',
+    image: '',
+    gallery: [],
+    tags: '',
+    content: '',
+    is_draft: false,
+    ...(blog && {
+        ...Object.fromEntries(Object.entries(blog).map(([k, v]) => [k, v ?? ''])),
+        gallery: blog.gallery || [],
+        tags: Array.isArray(blog.tags) ? blog.tags.join(', ') : (blog.tags || ''),
+        is_draft: !!blog.is_draft,
+    }),
+});
+
 const BlogForm = ({ blog, onSave, onCancel }) => {
-    const [formData, setFormData] = useState({
-        slug: '',
-        title: '',
-        excerpt: '',
-        author: '',
-        date: new Date().toISOString().split('T')[0],
-        readtime: '',
-        image: '',
-        gallery: [],
-        tags: '',
-        content: '',
-        is_draft: false
+    const draftKey = `blog-draft:${blog?.id || 'new'}`;
+    const [initialJson] = useState(() => JSON.stringify(toFormData(blog)));
+    const [formData, setFormData] = useState(() => JSON.parse(initialJson));
+    const [savedDraft, setSavedDraft] = useState(() => {
+        try {
+            const raw = localStorage.getItem(draftKey);
+            return raw && raw !== initialJson ? JSON.parse(raw) : null;
+        } catch {
+            return null;
+        }
     });
+    const [localSavedAt, setLocalSavedAt] = useState(null);
     const [loading, setLoading] = useState(false);
     const [uploadingField, setUploadingField] = useState(null);
     const [error, setError] = useState('');
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [isDarkMode, setIsDarkMode] = useState(false);
+    const [viewMode, setViewMode] = useState('split'); // 'write' | 'split' | 'preview'
+    const [findOpen, setFindOpen] = useState(false);
+    const [findText, setFindText] = useState('');
+    const [replaceText, setReplaceText] = useState('');
 
+    const textareaRef = useRef(null);
+    const previewRef = useRef(null);
+    const findInputRef = useRef(null);
+    const preview = useDeferredValue(formData.content);
 
+    const isDirty = JSON.stringify(formData) !== initialJson;
+    const words = formData.content.trim().split(/\s+/).filter(Boolean).length;
+    const autoReadtime = `${Math.max(1, Math.ceil(words / WORDS_PER_MINUTE))} min`;
+    const findCount = findText
+        ? (formData.content.match(new RegExp(escapeRegExp(findText), 'gi')) || []).length
+        : 0;
+
+    // Autosave to localStorage (debounced) so a refresh or crash doesn't lose work
     useEffect(() => {
-        if (blog) {
-            setFormData({
-                ...blog,
-                tags: Array.isArray(blog.tags) ? blog.tags.join(', ') : blog.tags
-            });
-        }
-    }, [blog]);
+        if (!isDirty) return;
+        const t = setTimeout(() => {
+            try {
+                localStorage.setItem(draftKey, JSON.stringify(formData));
+                setLocalSavedAt(new Date());
+            } catch { /* storage full / disabled: nothing to do */ }
+        }, 500);
+        return () => clearTimeout(t);
+    }, [formData, isDirty, draftKey]);
 
-    // Escape key handler for fullscreen
+    // Warn before leaving the page with unsaved changes
     useEffect(() => {
-        const handleEscape = (e) => {
-            if (e.key === 'Escape' && isFullscreen) {
-                setIsFullscreen(false);
-            }
-        };
+        if (!isDirty) return;
+        const onBeforeUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
+        window.addEventListener('beforeunload', onBeforeUnload);
+        return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    }, [isDirty]);
+
+    // Escape exits fullscreen
+    useEffect(() => {
+        if (!isFullscreen) return;
+        const handleEscape = (e) => { if (e.key === 'Escape') setIsFullscreen(false); };
         window.addEventListener('keydown', handleEscape);
         return () => window.removeEventListener('keydown', handleEscape);
     }, [isFullscreen]);
 
+    useEffect(() => {
+        if (findOpen) findInputRef.current?.select();
+    }, [findOpen]);
+
     const handleChange = (e) => {
         const { name, value, type, checked } = e.target;
-        if (name === 'slug') {
-            setFormData(prev => ({ ...prev, [name]: slugify(value) }));
-        } else {
-            setFormData(prev => ({ ...prev, [name]: type === 'checkbox' ? checked : value }));
-        }
+        setFormData(prev => {
+            if (name === 'slug') return { ...prev, slug: slugify(value) };
+            const next = { ...prev, [name]: type === 'checkbox' ? checked : value };
+            // New post: slug follows the title until edited by hand
+            if (name === 'title' && !blog && prev.slug === slugify(prev.title)) next.slug = slugify(value);
+            return next;
+        });
     };
 
-    const handleImageUpload = async (e, field) => {
-        const file = e.target.files[0];
-        if (!file) return;
+    const setContent = (content) => setFormData(prev => ({ ...prev, content }));
 
-        // Reset input value to allow re-uploading the same file
-        e.target.value = '';
+    // Wrap the selection (or placeholder) in before/after at the cursor; block snippets get their own line.
+    const insert = (before, after = '', placeholder = '', block = false) => {
+        const ta = textareaRef.current;
+        if (!ta) return;
+        const { selectionStart: start, selectionEnd: end, value } = ta;
+        const lead = block && start > 0 && value[start - 1] !== '\n' ? '\n' : '';
+        const selected = value.slice(start, end) || placeholder;
+        setContent(value.slice(0, start) + lead + before + selected + after + value.slice(end));
+        const selStart = start + lead.length + before.length;
+        requestAnimationFrame(() => {
+            ta.focus();
+            ta.setSelectionRange(selStart, selStart + selected.length);
+        });
+    };
 
+    const upload = async (file, field) => {
         setUploadingField(field);
+        setError('');
         try {
-            // 1. Compress
-            const compressedFile = await compressImage(file);
-
-            // 2. Get Presigned URL
-            // Generate a unique filename and sanitize it
-            // const sanitizedName = compressedFile.name.replace(/\s+/g, '_');
-            // const filename = `${Date.now()}-${sanitizedName}`;
-
-            // 3. Upload
-            // await uploadFileToUrl(upload_url, compressedFile);
-
-            const { public_url } = await uploadFile(compressedFile, 'blog');
-
-            // 4. Update State
-            if (field === 'image') {
-                setFormData(prev => ({ ...prev, image: public_url }));
-            } else if (field === 'gallery') {
-                setFormData(prev => ({ ...prev, gallery: [...prev.gallery, public_url] }));
-            }
-
+            const { public_url } = await uploadFile(await compressImage(file), 'blog');
+            return public_url;
         } catch (err) {
-            console.error("Upload failed", err);
-            setError("Image upload failed");
+            console.error('Upload failed', err);
+            setError('Image upload failed');
+            return null;
         } finally {
             setUploadingField(null);
         }
     };
 
-    const removeGalleryImage = (index) => {
-        setFormData(prev => ({
-            ...prev,
-            gallery: prev.gallery.filter((_, i) => i !== index)
-        }));
+    const handleImageUpload = async (e, field) => {
+        const file = e.target.files[0];
+        e.target.value = ''; // allow re-uploading the same file
+        if (!file) return;
+        const url = await upload(file, field);
+        if (!url) return;
+        if (field === 'image') setFormData(prev => ({ ...prev, image: url }));
+        else setFormData(prev => ({ ...prev, gallery: [...prev.gallery, url] }));
+    };
+
+    // Paste / drop an image into the editor: upload it and insert markdown at the cursor
+    const insertImageFile = async (file) => {
+        const url = await upload(file, 'inline');
+        if (url) insert(`![${file.name.replace(/\.[^.]+$/, '')}](${url})`);
+    };
+
+    const handlePaste = (e) => {
+        const file = imageFrom(e.clipboardData.files);
+        if (!file) return;
+        e.preventDefault();
+        insertImageFile(file);
+    };
+
+    const handleDrop = (e) => {
+        const file = imageFrom(e.dataTransfer.files);
+        if (!file) return;
+        e.preventDefault();
+        insertImageFile(file);
+    };
+
+    // ---- find & replace (case-insensitive) ----
+    const selectInEditor = (start, end) => {
+        const ta = textareaRef.current;
+        // blur + focus makes browsers scroll the textarea to the selection
+        ta.blur();
+        ta.setSelectionRange(start, end);
+        ta.focus();
+    };
+
+    const findNext = () => {
+        if (!findText) return false;
+        const ta = textareaRef.current;
+        const hay = ta.value.toLowerCase();
+        const needle = findText.toLowerCase();
+        let i = hay.indexOf(needle, ta.selectionEnd);
+        if (i === -1) i = hay.indexOf(needle); // wrap around
+        if (i === -1) return false;
+        selectInEditor(i, i + findText.length);
+        return true;
+    };
+
+    const replaceOne = () => {
+        const ta = textareaRef.current;
+        const { selectionStart: s, selectionEnd: e, value } = ta;
+        if (findText && value.slice(s, e).toLowerCase() === findText.toLowerCase()) {
+            const next = value.slice(0, s) + replaceText + value.slice(e);
+            setContent(next);
+            requestAnimationFrame(() => {
+                ta.setSelectionRange(s + replaceText.length, s + replaceText.length);
+                findNext();
+            });
+        } else {
+            findNext();
+        }
+    };
+
+    const replaceAll = () => {
+        if (!findText) return;
+        setContent(formData.content.replace(new RegExp(escapeRegExp(findText), 'gi'), () => replaceText));
+    };
+
+    const handleEditorKeyDown = (e) => {
+        const mod = e.ctrlKey || e.metaKey;
+        const key = e.key.toLowerCase();
+        if (mod && key === 'b') { e.preventDefault(); insert('**', '**', 'bold text'); }
+        else if (mod && key === 'i') { e.preventDefault(); insert('*', '*', 'italic text'); }
+        else if (mod && key === 'k') { e.preventDefault(); insert('[', '](https://)', 'link text'); }
+        else if (mod && key === 'f') { e.preventDefault(); setFindOpen(true); findInputRef.current?.select(); }
+        else if (mod && key === 's') { e.preventDefault(); e.currentTarget.form.requestSubmit(); }
+        else if (e.key === 'Tab' && !e.shiftKey && !mod) { e.preventDefault(); insert('  '); }
+    };
+
+    // Proportional editor → preview scroll sync
+    const handleEditorScroll = (e) => {
+        const ta = e.currentTarget;
+        const pv = previewRef.current;
+        if (!pv || viewMode !== 'split') return;
+        const ratio = ta.scrollTop / Math.max(1, ta.scrollHeight - ta.clientHeight);
+        pv.scrollTop = ratio * (pv.scrollHeight - pv.clientHeight);
+    };
+
+    const handleCancel = () => {
+        if (isDirty && !window.confirm('Discard unsaved changes?')) return;
+        localStorage.removeItem(draftKey);
+        onCancel();
     };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (loading || uploadingField) return;
         setLoading(true);
         setError('');
 
+        const { title, slug, excerpt, author, date, image, gallery, content, is_draft } = formData;
         const payload = {
-            ...formData,
-            tags: formData.tags.split(',').map(t => t.trim()).filter(Boolean)
+            title, slug, excerpt, author, date, image, gallery, content, is_draft,
+            readtime: formData.readtime || autoReadtime,
+            tags: formData.tags.split(',').map(t => t.trim()).filter(Boolean),
         };
 
         try {
-            if (blog) {
-                await updateBlog(blog._id || blog.id, payload);
-            } else {
-                await addBlog(payload);
-            }
+            if (blog) await updateBlog(blog.id, payload);
+            else await addBlog(payload);
+            localStorage.removeItem(draftKey);
             onSave();
         } catch (err) {
-            console.error("Save failed", err);
-            setError("Failed to save blog post");
+            console.error('Save failed', err);
+            setError('Failed to save blog post');
         } finally {
             setLoading(false);
         }
     };
+
+    const dark = (d, l) => (isDarkMode ? d : l);
+    const iconBtn = `p-2 rounded-lg transition-colors ${dark('bg-gray-700 text-gray-200 hover:bg-gray-600', 'bg-gray-200 text-gray-700 hover:bg-gray-300')}`;
+    const smallInput = `px-2 py-1 text-sm rounded border ${dark('bg-gray-700 border-gray-600 text-gray-100', 'bg-white border-gray-300')}`;
+    const smallBtn = `px-2 py-1 text-xs rounded border ${dark('border-gray-600 bg-gray-700 text-gray-100 hover:bg-gray-600', 'border-gray-300 bg-white hover:bg-gray-100')}`;
 
     return (
         <form onSubmit={handleSubmit} className="space-y-6">
@@ -135,18 +285,28 @@ const BlogForm = ({ blog, onSave, onCancel }) => {
                         <input
                             type="checkbox"
                             name="is_draft"
-                            checked={formData.is_draft || false}
+                            checked={formData.is_draft}
                             onChange={handleChange}
                             className="w-4 h-4 text-indigo-600 rounded focus:ring-indigo-500"
                         />
                         <span className="text-sm font-medium text-gray-700">Draft</span>
                     </label>
-                    <button type="button" onClick={onCancel} className="mr-4 text-gray-600 hover:text-gray-800">Cancel</button>
+                    <button type="button" onClick={handleCancel} className="mr-4 text-gray-600 hover:text-gray-800">Cancel</button>
                     <button type="submit" disabled={loading || !!uploadingField} className="neo-button-primary disabled:opacity-50">
                         {loading ? 'Saving...' : 'Save Post'}
                     </button>
                 </div>
             </div>
+
+            {savedDraft && (
+                <div className="p-3 bg-yellow-50 text-yellow-800 rounded border border-yellow-200 flex items-center justify-between gap-4">
+                    <span>Unsaved local changes from a previous session were found.</span>
+                    <div className="flex gap-2">
+                        <button type="button" className="neo-button-primary text-sm" onClick={() => { setFormData(savedDraft); setSavedDraft(null); }}>Restore</button>
+                        <button type="button" className="text-sm underline" onClick={() => { localStorage.removeItem(draftKey); setSavedDraft(null); }}>Discard</button>
+                    </div>
+                </div>
+            )}
 
             {error && <div className="p-3 bg-red-100 text-red-700 rounded border border-red-200">{error}</div>}
 
@@ -156,7 +316,7 @@ const BlogForm = ({ blog, onSave, onCancel }) => {
                     <input className="neo-input" name="slug" placeholder="Slug (URL Friendly)" value={formData.slug} onChange={handleChange} required />
                     <div className="grid grid-cols-2 gap-4">
                         <input className="neo-input" name="author" placeholder="Author" value={formData.author} onChange={handleChange} required />
-                        <input className="neo-input" name="readtime" placeholder="Read Time (e.g. 5 min)" value={formData.readtime} onChange={handleChange} />
+                        <input className="neo-input" name="readtime" placeholder={`Read Time (auto: ${autoReadtime})`} value={formData.readtime} onChange={handleChange} />
                     </div>
                     <input className="neo-input" type="date" name="date" value={formData.date} onChange={handleChange} required />
                     <textarea className="neo-input h-24 resize-y" name="excerpt" placeholder="Short Excerpt" value={formData.excerpt} onChange={handleChange} required />
@@ -169,10 +329,7 @@ const BlogForm = ({ blog, onSave, onCancel }) => {
                         <label className="block text-sm font-bold mb-2">Main Image</label>
                         {uploadingField === 'image' && (
                             <div className="absolute inset-0 bg-white/50 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
-                                <svg className="animate-spin h-6 w-6 text-indigo-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 0115.373 0H12v4.291c2.16 0 4.12.86 5.6 2.291l-1.6 1.71z"></path>
-                                </svg>
+                                <Spinner />
                             </div>
                         )}
                         <input type="file" accept="image/*" onChange={(e) => handleImageUpload(e, 'image')} disabled={!!uploadingField} className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100" />
@@ -185,10 +342,7 @@ const BlogForm = ({ blog, onSave, onCancel }) => {
                         {uploadingField === 'gallery' && (
                             <div className="absolute inset-0 bg-white/50 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
                                 <div className="flex flex-col items-center">
-                                    <svg className="animate-spin h-6 w-6 text-indigo-600 mb-1" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 0115.373 0H12v4.291c2.16 0 4.12.86 5.6 2.291l-1.6 1.71z"></path>
-                                    </svg>
+                                    <Spinner className="h-6 w-6 mb-1" />
                                     <span className="text-xs font-bold text-indigo-600 animate-pulse">Uploading...</span>
                                 </div>
                             </div>
@@ -196,24 +350,18 @@ const BlogForm = ({ blog, onSave, onCancel }) => {
                         <input type="file" accept="image/*" onChange={(e) => handleImageUpload(e, 'gallery')} disabled={!!uploadingField} className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100" />
                         <div className="mt-2 flex flex-wrap gap-2">
                             {formData.gallery.map((img, idx) => (
-                                <div key={idx} className="relative group">
+                                <div key={img} className="relative group">
                                     <img src={img} alt={`Gallery ${idx}`} className="h-16 w-16 object-cover rounded border border-gray-300" />
                                     <button
                                         type="button"
-                                        onClick={() => {
-                                            const md = `![Image](${img})`;
-                                            navigator.clipboard.writeText(md);
-                                            alert("Copied Markdown to clipboard!");
-                                        }}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={() => insert(`![Image](${img})`)}
                                         className="absolute -top-2 -left-2 bg-blue-500 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs hover:bg-blue-600 opacity-0 group-hover:opacity-100 transition-opacity"
-                                        title="Copy Markdown"
+                                        title="Insert into content at cursor"
                                     >
-                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3">
-                                            <path d="M7 3.5A1.5 1.5 0 018.5 2h3.879a1.5 1.5 0 011.06.44l3.122 3.12A1.5 1.5 0 0117 6.622V12.5a1.5 1.5 0 01-1.5 1.5h-1v-3.379a3 3 0 00-.879-2.121L10.5 5.379A3 3 0 008.379 4.5H7v-1z" />
-                                            <path d="M4.5 6A1.5 1.5 0 003 7.5v9A1.5 1.5 0 004.5 18h7a1.5 1.5 0 001.5-1.5v-5.879a1.5 1.5 0 00-.44-1.06L9.44 6.439A1.5 1.5 0 008.378 6H4.5z" />
-                                        </svg>
+                                        +
                                     </button>
-                                    <button type="button" onClick={() => removeGalleryImage(idx)} className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs hover:bg-red-600">&times;</button>
+                                    <button type="button" onClick={() => setFormData(prev => ({ ...prev, gallery: prev.gallery.filter(g => g !== img) }))} className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs hover:bg-red-600">&times;</button>
                                 </div>
                             ))}
                         </div>
@@ -221,22 +369,39 @@ const BlogForm = ({ blog, onSave, onCancel }) => {
                 </div>
             </div>
 
-            {/* Split Screen Editor */}
+            {/* Editor */}
             <div className={`${isFullscreen ? 'fixed inset-0 z-[9999] bg-white' : ''} transition-all duration-300`}>
-                <div className={`${isFullscreen ? 'h-screen' : ''} ${isDarkMode ? 'bg-gray-900' : ''}`}>
+                <div className={`flex flex-col ${isFullscreen ? 'h-screen' : ''} ${dark('bg-gray-900', '')}`}>
                     {/* Control Bar */}
-                    <div className={`flex items-center justify-between px-4 py-2 border-b ${isDarkMode ? 'border-gray-700 bg-gray-800' : 'border-gray-200 bg-gray-50'}`}>
+                    <div className={`flex items-center justify-between px-4 py-2 border-b ${dark('border-gray-700 bg-gray-800', 'border-gray-200 bg-gray-50')}`}>
+                        <span className={`text-sm font-semibold ${dark('text-gray-200', 'text-gray-700')}`}>
+                            {isFullscreen ? 'Fullscreen Editor' : 'Markdown Editor'}
+                        </span>
                         <div className="flex items-center gap-2">
-                            <span className={`text-sm font-semibold ${isDarkMode ? 'text-gray-200' : 'text-gray-700'}`}>
-                                {isFullscreen ? 'Fullscreen Editor' : 'Markdown Editor'}
-                            </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                            {/* Dark Mode Toggle */}
+                            {/* View mode */}
+                            <div className={`flex rounded-lg overflow-hidden border ${dark('border-gray-600', 'border-gray-300')}`}>
+                                {['write', 'split', 'preview'].map(mode => (
+                                    <button
+                                        key={mode}
+                                        type="button"
+                                        onClick={() => setViewMode(mode)}
+                                        className={`px-3 py-1.5 text-xs font-semibold capitalize ${viewMode === mode
+                                            ? 'bg-indigo-600 text-white'
+                                            : dark('bg-gray-700 text-gray-200 hover:bg-gray-600', 'bg-white text-gray-700 hover:bg-gray-100')}`}
+                                    >
+                                        {mode}
+                                    </button>
+                                ))}
+                            </div>
+                            <button type="button" onClick={() => setFindOpen(o => !o)} className={iconBtn} title="Find & Replace (Ctrl+F)">
+                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+                                </svg>
+                            </button>
                             <button
                                 type="button"
                                 onClick={() => setIsDarkMode(!isDarkMode)}
-                                className={`p-2 rounded-lg transition-colors ${isDarkMode ? 'bg-gray-700 text-yellow-400 hover:bg-gray-600' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+                                className={`p-2 rounded-lg transition-colors ${dark('bg-gray-700 text-yellow-400 hover:bg-gray-600', 'bg-gray-200 text-gray-700 hover:bg-gray-300')}`}
                                 title={isDarkMode ? 'Light Mode' : 'Dark Mode'}
                             >
                                 {isDarkMode ? (
@@ -249,11 +414,10 @@ const BlogForm = ({ blog, onSave, onCancel }) => {
                                     </svg>
                                 )}
                             </button>
-                            {/* Fullscreen Toggle */}
                             <button
                                 type="button"
                                 onClick={() => setIsFullscreen(!isFullscreen)}
-                                className={`p-2 rounded-lg transition-colors ${isDarkMode ? 'bg-gray-700 text-gray-200 hover:bg-gray-600' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+                                className={iconBtn}
                                 title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen'}
                             >
                                 {isFullscreen ? (
@@ -269,37 +433,87 @@ const BlogForm = ({ blog, onSave, onCancel }) => {
                         </div>
                     </div>
 
+                    {/* Find & Replace */}
+                    {findOpen && (
+                        <div
+                            className={`flex flex-wrap items-center gap-2 px-4 py-2 border-b ${dark('border-gray-700 bg-gray-800 text-gray-200', 'border-gray-200 bg-gray-50 text-gray-700')}`}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Escape') { e.stopPropagation(); setFindOpen(false); textareaRef.current?.focus(); }
+                            }}
+                        >
+                            <input
+                                ref={findInputRef}
+                                className={smallInput}
+                                placeholder="Find"
+                                value={findText}
+                                onChange={(e) => setFindText(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); findNext(); } }}
+                            />
+                            <input
+                                className={smallInput}
+                                placeholder="Replace with"
+                                value={replaceText}
+                                onChange={(e) => setReplaceText(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); replaceOne(); } }}
+                            />
+                            <button type="button" className={smallBtn} onClick={findNext} disabled={!findCount}>Next</button>
+                            <button type="button" className={smallBtn} onClick={replaceOne} disabled={!findCount}>Replace</button>
+                            <button type="button" className={smallBtn} onClick={replaceAll} disabled={!findCount}>Replace all</button>
+                            <span className="text-xs opacity-75">{findText ? `${findCount} match${findCount === 1 ? '' : 'es'}` : ''}</span>
+                            <button type="button" className="ml-auto text-lg leading-none px-2" onClick={() => setFindOpen(false)} title="Close (Esc)">&times;</button>
+                        </div>
+                    )}
+
                     {/* Editor and Preview */}
-                    <div className={`grid grid-cols-1 lg:grid-cols-2 gap-6 ${isFullscreen ? 'h-[calc(100vh-3rem)] p-6' : 'h-[600px] border-t border-gray-200 pt-6'}`}>
-                        <div className="flex flex-col h-full">
-                            <label className={`text-sm font-bold mb-2 ${isDarkMode ? 'text-gray-200' : 'text-gray-700'}`}>Content (Markdown)</label>
-                            <MarkdownToolbar />
+                    <div className={`grid grid-cols-1 gap-6 ${viewMode === 'split' ? 'lg:grid-cols-2' : ''} ${isFullscreen ? 'flex-1 min-h-0 p-6' : 'h-[600px] pt-6'}`}>
+                        <div className={`flex flex-col h-full min-h-0 relative ${viewMode === 'preview' ? 'hidden' : ''}`}>
+                            <label className={`text-sm font-bold mb-2 ${dark('text-gray-200', 'text-gray-700')}`}>
+                                Content (Markdown) <span className="font-normal opacity-60">— paste or drop images to upload</span>
+                            </label>
+                            <MarkdownToolbar onInsert={insert} isDarkMode={isDarkMode} />
                             <textarea
+                                ref={textareaRef}
                                 name="content"
                                 value={formData.content}
                                 onChange={handleChange}
-                                className={`flex-1 font-mono text-sm p-4 resize-none focus:ring-2 focus:ring-indigo-500 rounded-lg border ${isDarkMode
-                                    ? 'bg-gray-800 text-gray-100 border-gray-700 placeholder-gray-500'
-                                    : 'neo-input'
-                                    }`}
+                                onKeyDown={handleEditorKeyDown}
+                                onScroll={handleEditorScroll}
+                                onPaste={handlePaste}
+                                onDrop={handleDrop}
+                                onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+                                className={`flex-1 font-mono text-sm p-4 resize-none focus:ring-2 focus:ring-indigo-500 rounded-lg border ${dark(
+                                    'bg-gray-800 text-gray-100 border-gray-700 placeholder-gray-500',
+                                    'neo-input'
+                                )}`}
                                 placeholder="# Start writing your blog post here..."
                             />
+                            {uploadingField === 'inline' && (
+                                <div className="absolute bottom-3 right-3 flex items-center gap-2 px-3 py-1.5 rounded bg-white/90 shadow text-xs font-bold text-indigo-600">
+                                    <Spinner className="h-4 w-4" /> Uploading image...
+                                </div>
+                            )}
                         </div>
-                        <div className={`flex flex-col h-full rounded-lg border overflow-hidden ${isDarkMode
-                            ? 'bg-gray-800 border-gray-700'
-                            : 'bg-gray-50 border-gray-200'
-                            }`}>
-                            <label className={`text-sm font-bold p-2 border-b block ${isDarkMode
-                                ? 'bg-gray-700 border-gray-600 text-gray-200'
-                                : 'bg-gray-100 border-gray-200 text-gray-700'
-                                }`}>Preview</label>
-                            <div className={`flex-1 overflow-y-auto p-4 ${isDarkMode
-                                ? '!bg-gray-800'
-                                : '!bg-gray-50'
-                                }`}>
-                                <MarkdownRenderer content={formData.content || '*Preview will appear here*'} />
+                        {viewMode !== 'write' && (
+                            <div className={`flex flex-col h-full min-h-0 rounded-lg border overflow-hidden ${dark('bg-gray-800 border-gray-700', 'bg-gray-50 border-gray-200')}`}>
+                                <label className={`text-sm font-bold p-2 border-b block ${dark('bg-gray-700 border-gray-600 text-gray-200', 'bg-gray-100 border-gray-200 text-gray-700')}`}>Preview</label>
+                                <div ref={previewRef} className={`flex-1 overflow-y-auto p-4 ${dark('!bg-gray-800', '!bg-gray-50')}`}>
+                                    <MarkdownRenderer content={preview || '*Preview will appear here*'} />
+                                </div>
                             </div>
-                        </div>
+                        )}
+                    </div>
+
+                    {/* Status Bar */}
+                    <div className={`flex flex-wrap gap-x-4 gap-y-1 px-4 py-2 text-xs ${dark('text-gray-400', 'text-gray-500')}`}>
+                        <span>{words} words</span>
+                        <span>{formData.content.length} characters</span>
+                        <span>{formData.readtime || autoReadtime} read</span>
+                        <span className="ml-auto">
+                            {!isDirty ? 'No changes'
+                                : localSavedAt ? `Unsaved · local copy ${localSavedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                                    : 'Unsaved changes'}
+                        </span>
+                        <span className="hidden md:inline opacity-75">Ctrl+B / I / K · Ctrl+F find · Ctrl+S save</span>
                     </div>
                 </div>
             </div>
