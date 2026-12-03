@@ -239,6 +239,16 @@ authRoutes.post("/auth/init", async (c) => {
   });
 });
 
+/** Sets the session cookies. Shared by the TOTP step and the local MFA-off path. */
+async function startSession(c: Ctx, creds: Creds) {
+  const access = await issueToken(c.env, "access", ACCESS_TTL, { sub: creds.email });
+  const refresh = await issueToken(c.env, "refresh", REFRESH_TTL, { sub: creds.email, ver: creds.token_version });
+  // Track this session's refresh token so its first refresh isn't flagged as reuse
+  await updateCreds(c.env, "last_refresh_jti = ?, updated_at = ?", refresh.jti, nowIso());
+  setAuthCookies(c, access.token, refresh.token);
+  return c.json({ message: "Login successful", email: creds.email });
+}
+
 const LoginSchema = z.object({ email: z.email(), password: z.string().min(8) });
 
 authRoutes.post("/login", async (c) => {
@@ -255,6 +265,9 @@ authRoutes.post("/login", async (c) => {
     await recordFailure(c.env, ip);
     throw new ApiError(401, "Invalid email or password");
   }
+
+  // Local dev opt-out: no TOTP prompt when DISABLE_MFA=true (never set this in production).
+  if (c.env.DISABLE_MFA === "true") return startSession(c, creds);
 
   const { token } = await issueToken(c.env, "preauth", PREAUTH_TTL, { sub: creds.email });
   return c.json({ message: "Please verify with TOTP code", email: creds.email, preauth_token: token });
@@ -283,13 +296,7 @@ authRoutes.post("/login/totp", async (c) => {
 
   await verifyMfa(c.env, creds, body.totp_code, ip);
 
-  const access = await issueToken(c.env, "access", ACCESS_TTL, { sub: creds.email });
-  const refresh = await issueToken(c.env, "refresh", REFRESH_TTL, { sub: creds.email, ver: creds.token_version });
-  // Track this session's refresh token so its first refresh isn't flagged as reuse
-  await updateCreds(c.env, "last_refresh_jti = ?, updated_at = ?", refresh.jti, nowIso());
-
-  setAuthCookies(c, access.token, refresh.token);
-  return c.json({ message: "Login successful", email: creds.email });
+  return startSession(c, creds);
 });
 
 authRoutes.post("/refresh", async (c) => {

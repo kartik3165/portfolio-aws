@@ -42,9 +42,13 @@ const LoginPage = () => {
         setError('');
 
         try {
-            await login(email, password);
-            setStep('totp');
-            setTimeLeft(30);
+            const result = await login(email, password);
+            if (result?.preauth_token) {
+                setStep('totp');
+                setTimeLeft(30);
+            } else {
+                navigate('/admin');
+            }
         } catch (err) {
             setError(err.response?.data?.detail || 'Login failed');
         }

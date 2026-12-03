@@ -7,3 +7,5 @@ TOTP_ENCRYPTION_KEY=
 # Local http dev: cookies must not be Secure/None
 AUTH_COOKIE_SECURE=false
 AUTH_COOKIE_SAMESITE=Lax
+# Local dev only: "true" skips TOTP after a correct password. Never set in production.
+DISABLE_MFA=false

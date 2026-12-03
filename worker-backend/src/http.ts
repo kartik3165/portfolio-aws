@@ -18,6 +18,8 @@ export type Env = {
   ADMIN_PASSWORD?: string;
   BOOTSTRAP_SECRET?: string;
   TOTP_ENCRYPTION_KEY?: string;
+  /** Local dev only: "true" skips the TOTP step after a correct password. */
+  DISABLE_MFA?: string;
   OAUTH_KV: KVNamespace;
   OAUTH_PROVIDER: OAuthHelpers; // injected by OAuthProvider
 };

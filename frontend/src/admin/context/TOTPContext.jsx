@@ -44,7 +44,14 @@ export const TOTPProvider = ({ children }) => {
         setError(null);
         try {
             const result = await loginUserAPI(email, password);
-            setPreauthToken(result.preauth_token);
+            if (result.preauth_token) {
+                setPreauthToken(result.preauth_token);
+            } else {
+                // MFA disabled locally: the backend already set the session cookies
+                setIsAuthenticated(true);
+                setUserEmail(result.email);
+                setPreauthToken(null);
+            }
             return result;
         } catch (err) {
             setError(err.response?.data?.detail || 'Login failed');
